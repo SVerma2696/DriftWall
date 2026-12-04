@@ -1,0 +1,15 @@
+<Application x:Class="DriftWall.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ThemeMode="Dark">
+  <!-- ThemeMode="Dark" gives every button, list and box the dark Windows 11 look,
+       including the right colors when you hover over them. -->
+  <Application.Resources>
+    <SolidColorBrush x:Key="BackgroundBrush" Color="#111318" />
+    <SolidColorBrush x:Key="PanelBrush" Color="#1B1E25" />
+    <SolidColorBrush x:Key="AccentBrush" Color="#77D7C8" />
+    <SolidColorBrush x:Key="TextBrush" Color="#F1F3F5" />
+    <SolidColorBrush x:Key="MutedBrush" Color="#A5ABB5" />
+    <SolidColorBrush x:Key="WarningBrush" Color="#F2B36D" />
+  </Application.Resources>
+</Application>

@@ -1,0 +1,277 @@
+<Window x:Class="DriftWall.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DriftWall" Height="760" Width="1080" MinHeight="620" MinWidth="900"
+        WindowStartupLocation="CenterScreen" AllowDrop="True"
+        DragOver="Window_DragOver" Drop="Window_Drop">
+  <Window.Resources>
+    <Style x:Key="SectionTitle" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Margin" Value="0,18,0,6" />
+    </Style>
+    <Style x:Key="Hint" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="Margin" Value="0,2,0,6" />
+    </Style>
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="{StaticResource PanelBrush}" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="16" />
+    </Style>
+    <Style x:Key="Wide" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="Margin" Value="0,0,0,6" />
+    </Style>
+    <Style x:Key="Accent" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+      <Setter Property="Foreground" Value="#111318" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+  </Window.Resources>
+
+  <Grid Margin="20,16,20,16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <!-- Top: name and the "add" buttons -->
+    <DockPanel Grid.Row="0" Margin="0,0,0,12">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+        <Button Content="Add files…" Click="AddFiles_Click" Style="{StaticResource Accent}" Margin="0,0,8,0" />
+        <Button Content="Watch a folder…" Click="AddWatchFolder_Click" Margin="0,0,8,0"
+                ToolTip="New GIFs and videos you put in this folder show up here by themselves" />
+        <Button Content="Import pack…" Click="ImportPack_Click" />
+      </StackPanel>
+      <StackPanel>
+        <TextBlock Text="DriftWall" FontSize="28" FontWeight="SemiBold" />
+        <TextBlock Text="Quiet, lightweight motion for your desktop." Foreground="{StaticResource MutedBrush}" />
+      </StackPanel>
+    </DockPanel>
+
+    <TabControl x:Name="Tabs" Grid.Row="1">
+      <!-- ================= Library ================= -->
+      <TabItem Header="Library">
+        <Grid Margin="0,12,0,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="16" />
+            <ColumnDefinition Width="340" />
+          </Grid.ColumnDefinitions>
+
+          <Border Style="{StaticResource Card}" Padding="6">
+            <Grid>
+              <ListBox x:Name="WallpaperList" Background="Transparent" BorderThickness="0"
+                       SelectionChanged="WallpaperList_SelectionChanged" MouseDoubleClick="WallpaperList_MouseDoubleClick"
+                       KeyDown="WallpaperList_KeyDown" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                       VirtualizingPanel.IsVirtualizing="True">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <Grid Margin="4,6">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="112" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                      </Grid.ColumnDefinitions>
+                      <Border Width="112" Height="63" CornerRadius="6" Background="#0B0C10" ClipToBounds="True">
+                        <Image Source="{Binding Thumbnail}" Stretch="UniformToFill" />
+                      </Border>
+                      <StackPanel Grid.Column="1" Margin="12,2,8,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding FormatLine}" Foreground="{StaticResource MutedBrush}" FontSize="12"
+                                   Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <TextBlock Text="{Binding Status}" Foreground="{Binding StatusBrush}" FontWeight="SemiBold" TextAlignment="Right" />
+                        <TextBlock Text="{Binding Cost}" Foreground="{StaticResource MutedBrush}" FontSize="12" TextAlignment="Right" />
+                      </StackPanel>
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <TextBlock x:Name="EmptyHint" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                         Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" MaxWidth="380" IsHitTestVisible="False"
+                         Text="Drop GIFs or videos here, or press Add files.&#10;&#10;No ideas? See the README for free places to find clips and tools to make your own." />
+            </Grid>
+          </Border>
+
+          <!-- Right side: details about the picked wallpaper -->
+          <Border Grid.Column="2" Style="{StaticResource Card}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <StackPanel x:Name="DetailsPanel">
+                <TextBlock x:Name="SelectedName" Text="Pick a wallpaper" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" />
+                <TextBlock x:Name="SelectedPath" Style="{StaticResource Hint}" />
+                <TextBlock x:Name="SelectedInfo" Style="{StaticResource Hint}" />
+
+                <TextBlock Text="Show on" Style="{StaticResource SectionTitle}" Margin="0,8,0,6" />
+                <ComboBox x:Name="ScreenCombo" HorizontalAlignment="Stretch" DisplayMemberPath="Label" />
+                <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                  <Button Content="Set as wallpaper" Click="SetWallpaper_Click" Style="{StaticResource Accent}" Margin="0,0,8,0" />
+                  <Button Content="Remove" Click="Remove_Click" ToolTip="Remove from the library (the file stays on your PC)" />
+                </StackPanel>
+                <TextBlock Style="{StaticResource Hint}" Text="Tip: double-click a wallpaper to use it right away." />
+
+                <TextBlock Text="Credit and license" Style="{StaticResource SectionTitle}" />
+                <TextBlock Text="Made by" Style="{StaticResource Hint}" />
+                <TextBox x:Name="CreditBox" LostFocus="Details_LostFocus" />
+                <TextBlock Text="License (for example: Pexels License, CC BY 4.0, personal use only)" Style="{StaticResource Hint}" />
+                <TextBox x:Name="LicenseBox" LostFocus="Details_LostFocus" />
+                <TextBlock Text="Where it came from (web address)" Style="{StaticResource Hint}" />
+                <TextBox x:Name="SourceBox" LostFocus="Details_LostFocus" />
+
+                <TextBlock Text="Tools" Style="{StaticResource SectionTitle}" />
+                <Button x:Name="OptimizeButton" Content="Optimize for my PC" Click="Optimize_Click" Style="{StaticResource Wide}"
+                        ToolTip="Makes a copy sized for your screen at 30 fps with no sound, plus a tiny copy for battery time. GIFs become MP4s, which use far less memory." />
+                <Button x:Name="CrossfadeButton" Content="Fix the loop: crossfade" Click="LoopCrossfade_Click" Style="{StaticResource Wide}"
+                        ToolTip="Makes a copy where the end fades smoothly into the start" />
+                <Button x:Name="PingPongButton" Content="Fix the loop: forward then backward" Click="LoopPingPong_Click" Style="{StaticResource Wide}"
+                        ToolTip="Makes a copy that plays forward, then backward, so it never jumps" />
+                <Button x:Name="MeasureButton" Content="Measure how heavy it is" Click="Measure_Click" Style="{StaticResource Wide}"
+                        ToolTip="Plays it for 10 seconds and checks how hard your PC works" />
+                <Button x:Name="ExportButton" Content="Export as a pack…" Click="ExportPack_Click" Style="{StaticResource Wide}"
+                        ToolTip="Makes a .zip with the clip, its settings, and its credit, to share with friends" />
+                <Button Content="Show the file in Explorer" Click="ShowInExplorer_Click" Style="{StaticResource Wide}" />
+                <ProgressBar x:Name="ToolProgress" Height="6" Maximum="1" Margin="0,6,0,4" Visibility="Collapsed" />
+                <DockPanel>
+                  <Button x:Name="CancelToolButton" DockPanel.Dock="Right" Content="Cancel" Click="CancelTool_Click" Visibility="Collapsed" />
+                  <TextBlock x:Name="ToolStatus" Style="{StaticResource Hint}" />
+                </DockPanel>
+                <TextBlock x:Name="FfmpegHint" Style="{StaticResource Hint}" Foreground="{StaticResource WarningBrush}" Visibility="Collapsed"
+                           Text="Optimize and loop tools need the free FFmpeg program. Install it by typing this in a terminal:  winget install Gyan.FFmpeg  — then restart DriftWall." />
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
+        </Grid>
+      </TabItem>
+
+      <!-- ================= Playback ================= -->
+      <TabItem Header="Playback">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="4,4,4,12" MaxWidth="720" HorizontalAlignment="Left">
+            <TextBlock Text="Picture" Style="{StaticResource SectionTitle}" />
+            <TextBlock Text="How the wallpaper fits the screen" Style="{StaticResource Hint}" />
+            <ComboBox x:Name="FitCombo" Width="320" HorizontalAlignment="Left" SelectionChanged="Setting_Changed">
+              <ComboBoxItem Content="Fill (no black bars, edges may be cut)" Tag="Fill" />
+              <ComboBoxItem Content="Fit (whole picture, may add black bars)" Tag="Fit" />
+              <ComboBoxItem Content="Stretch (squish to the screen)" Tag="Stretch" />
+              <ComboBoxItem Content="Center (real size)" Tag="Center" />
+            </ComboBox>
+
+            <TextBlock Text="Video player" Style="{StaticResource SectionTitle}" />
+            <ComboBox x:Name="EngineCombo" Width="320" HorizontalAlignment="Left" SelectionChanged="PlayerSetting_Changed">
+              <ComboBoxItem Content="Automatic (mpv if available)" Tag="Automatic" />
+              <ComboBoxItem Content="Windows player (built in)" Tag="Windows" />
+              <ComboBoxItem Content="mpv" Tag="Mpv" />
+            </ComboBox>
+            <TextBlock x:Name="EngineStatus" Style="{StaticResource Hint}" />
+            <CheckBox x:Name="SmoothLoopsCheck" Content="Smooth loops with the Windows player (runs two players, so more memory)" Click="PlayerSetting_Changed" />
+            <TextBlock Style="{StaticResource Hint}" Text="Works best with MP4 (H.264). Other formats like WebM, MOV or AVI only play if Windows has the right codec, or if you use mpv." />
+
+            <TextBlock Text="Change by itself" Style="{StaticResource SectionTitle}" />
+            <StackPanel Orientation="Horizontal">
+              <CheckBox x:Name="ShuffleCheck" Content="Shuffle the library every" Click="Setting_Changed" VerticalAlignment="Center" />
+              <TextBox x:Name="ShuffleMinutesBox" Width="70" Margin="8,0" LostFocus="Setting_Changed" VerticalAlignment="Center" />
+              <TextBlock Text="minutes" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <CheckBox x:Name="DayNightCheck" Content="Use a day wallpaper and a night wallpaper" Click="Setting_Changed" Margin="0,14,0,4" />
+            <Grid Margin="28,0,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+              <TextBlock Text="Day wallpaper" VerticalAlignment="Center" />
+              <ComboBox x:Name="DayCombo" Grid.Column="1" Margin="0,3" DisplayMemberPath="Name" SelectionChanged="Setting_Changed" />
+              <TextBlock Grid.Row="1" Text="Night wallpaper" VerticalAlignment="Center" />
+              <ComboBox x:Name="NightCombo" Grid.Row="1" Grid.Column="1" Margin="0,3" DisplayMemberPath="Name" SelectionChanged="Setting_Changed" />
+              <TextBlock Grid.Row="2" Text="Your location" VerticalAlignment="Center" />
+              <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="0,3">
+                <TextBox x:Name="LatitudeBox" Width="110" LostFocus="Setting_Changed" ToolTip="Latitude, like 40.71" />
+                <TextBox x:Name="LongitudeBox" Width="110" Margin="8,0,0,0" LostFocus="Setting_Changed" ToolTip="Longitude, like -74.01" />
+              </StackPanel>
+              <TextBlock Grid.Row="3" Text="Or fixed times" VerticalAlignment="Center" />
+              <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Margin="0,3">
+                <TextBox x:Name="DayStartsBox" Width="80" LostFocus="Setting_Changed" ToolTip="When day starts, like 07:00" />
+                <TextBlock Text="to" Margin="8,0" VerticalAlignment="Center" />
+                <TextBox x:Name="NightStartsBox" Width="80" LostFocus="Setting_Changed" ToolTip="When night starts, like 19:00" />
+              </StackPanel>
+              <TextBlock x:Name="SunInfo" Grid.Row="4" Grid.ColumnSpan="2" Style="{StaticResource Hint}" />
+            </Grid>
+            <TextBlock Style="{StaticResource Hint}" Text="Type a latitude and longitude (for example from a map app) to follow real sunrise and sunset. Leave them empty to use the fixed times. Nothing goes on the internet." />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- ================= Power & pausing ================= -->
+      <TabItem Header="Power &amp; pausing">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="4,4,4,12" MaxWidth="720" HorizontalAlignment="Left">
+            <TextBlock Text="Rest when no one can see it" Style="{StaticResource SectionTitle}" />
+            <CheckBox x:Name="PauseMaximizedCheck" Content="When a window is maximized" Click="Setting_Changed" />
+            <CheckBox x:Name="PauseFullscreenCheck" Content="When an app or game is full-screen" Click="Setting_Changed" />
+            <TextBlock Style="{StaticResource Hint}" Text="With more than one screen, only the covered screen rests." />
+            <CheckBox x:Name="UnloadLockedCheck" Content="Close the player completely while the PC is locked or the screen is off (frees memory)" Click="Setting_Changed" />
+
+            <TextBlock Text="Battery" Style="{StaticResource SectionTitle}" />
+            <CheckBox x:Name="PauseOnBatteryCheck" Content="Rest whenever the laptop is unplugged" Click="Setting_Changed" />
+            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+              <CheckBox x:Name="PauseBelowCheck" Content="Rest when the battery is below" Click="Setting_Changed" VerticalAlignment="Center" />
+              <TextBox x:Name="PauseBelowBox" Width="60" Margin="8,0" LostFocus="Setting_Changed" VerticalAlignment="Center" />
+              <TextBlock Text="%" VerticalAlignment="Center" />
+            </StackPanel>
+            <CheckBox x:Name="EnergySaverCheck" Content="Rest when Windows energy saver is on" Click="Setting_Changed" />
+            <CheckBox x:Name="LiteOnBatteryCheck" Content="On battery, play the light copy (720p, 15 fps) if you made one with Optimize for my PC" Click="Setting_Changed" />
+
+            <TextBlock Text="Comfort" Style="{StaticResource SectionTitle}" />
+            <CheckBox x:Name="ReduceMotionCheck" Content="Rest when Windows' &quot;Animation effects&quot; setting is off" Click="Setting_Changed" />
+            <TextBlock Style="{StaticResource Hint}" Text="Some people turn animations off because motion makes them feel unwell. DriftWall respects that." />
+
+            <TextBlock Text="When the wallpaper stops" Style="{StaticResource SectionTitle}" />
+            <CheckBox x:Name="StaticWallpaperCheck" Content="Leave the last frame behind as your normal Windows wallpaper" Click="Setting_Changed" />
+            <TextBlock Style="{StaticResource Hint}" Text="So your desktop doesn't jump back to the old picture when DriftWall stops, closes, or rests while locked. This changes your Windows wallpaper setting." />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- ================= App ================= -->
+      <TabItem Header="App">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="4,4,4,12" MaxWidth="720" HorizontalAlignment="Left">
+            <TextBlock Text="Starting" Style="{StaticResource SectionTitle}" />
+            <CheckBox x:Name="StartWithWindowsCheck" Content="Start with Windows (quietly, in the tray)" Click="StartWithWindows_Changed" />
+
+            <TextBlock Text="Watched folders" Style="{StaticResource SectionTitle}" />
+            <TextBlock Style="{StaticResource Hint}" Text="New GIFs and videos you put in these folders join your library by themselves." />
+            <ListBox x:Name="WatchFolderList" Height="110" Margin="0,0,0,6" />
+            <StackPanel Orientation="Horizontal">
+              <Button Content="Add folder…" Click="AddWatchFolder_Click" Margin="0,0,8,0" />
+              <Button Content="Stop watching" Click="RemoveWatchFolder_Click" />
+            </StackPanel>
+
+            <TextBlock Text="Your files" Style="{StaticResource SectionTitle}" />
+            <TextBlock x:Name="DataFolderText" Style="{StaticResource Hint}" />
+            <Button Content="Open DriftWall's folder" Click="OpenDataFolder_Click" HorizontalAlignment="Left" />
+
+            <TextBlock Text="About" Style="{StaticResource SectionTitle}" />
+            <TextBlock x:Name="AboutText" Style="{StaticResource Hint}" />
+            <TextBlock Style="{StaticResource Hint}"
+                       Text="DriftWall does not host or sell any wallpapers. You bring your own clips, so please check each clip's license before you share it. No account, no internet needed." />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+
+    <!-- Bottom: what is happening, and the big buttons -->
+    <DockPanel Grid.Row="2" Margin="0,12,0,0">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button x:Name="PauseButton" Content="Pause" Click="Pause_Click" Margin="0,0,8,0" MinWidth="90" />
+        <Button Content="Stop wallpaper" Click="Stop_Click" Margin="0,0,8,0" />
+        <Button Content="Exit" Click="Exit_Click" ToolTip="Stop the wallpaper and close DriftWall completely" />
+      </StackPanel>
+      <TextBlock x:Name="StatusText" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+    </DockPanel>
+  </Grid>
+</Window>

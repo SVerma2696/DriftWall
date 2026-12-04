@@ -1,0 +1,65 @@
+# Builds DriftWall on GitHub's computers.
+# - Push a tag that starts with "v" (like v1.1.0) to make a GitHub Release with the .exe files attached.
+# - Or press "Run workflow" on the Actions tab to just build them (you can download them from the run's page).
+name: Build and release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed to make a Release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build the big .exe (works on any PC)
+        run: dotnet publish DriftWall.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o out/x64
+
+      - name: Build the ARM .exe
+        run: dotnet publish DriftWall.csproj -c Release -r win-arm64 --self-contained true -p:PublishSingleFile=true -o out/arm64
+
+      - name: Build the small .exe (needs the .NET 10 Desktop Runtime)
+        run: dotnet publish DriftWall.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o out/small
+
+      # Opens the main window, clicks through every tab, and closes. Catches broken screens early.
+      # GitHub's computers sometimes can't show windows, so a problem here only gives a warning.
+      - name: Quick self-test
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $p = Start-Process out/x64/DriftWall.exe -ArgumentList '--selftest', "$PWD\selftest.txt" -Wait -PassThru
+          Get-Content selftest.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: Give the files clear names
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item out/x64/DriftWall.exe   release/DriftWall-win-x64.exe
+          Copy-Item out/arm64/DriftWall.exe release/DriftWall-win-arm64.exe
+          Copy-Item out/small/DriftWall.exe release/DriftWall-win-x64-small.exe
+
+      - name: Keep the files on this run's page
+        uses: actions/upload-artifact@v4
+        with:
+          name: DriftWall
+          path: release/*.exe
+
+      - name: Attach the files to the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*.exe
+          generate_release_notes: true

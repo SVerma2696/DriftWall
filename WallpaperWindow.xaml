@@ -1,0 +1,22 @@
+<Window x:Class="DriftWall.WallpaperWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DriftWall wallpaper"
+        WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" Topmost="False"
+        Background="Black" Focusable="False" ShowActivated="False">
+  <!-- Everything is stacked in one spot. Only one of these is shown at a time. -->
+  <Grid x:Name="Root" ClipToBounds="True" Background="Black">
+    <!-- Two video players take turns, so the jump from the end back to the start is smooth. -->
+    <MediaElement x:Name="VideoA" LoadedBehavior="Manual" UnloadedBehavior="Manual" Stretch="UniformToFill"
+                  MediaOpened="Video_MediaOpened" MediaEnded="Video_MediaEnded" MediaFailed="Video_MediaFailed"
+                  IsMuted="True" Volume="0" ScrubbingEnabled="False" Visibility="Collapsed" />
+    <MediaElement x:Name="VideoB" LoadedBehavior="Manual" UnloadedBehavior="Manual" Stretch="UniformToFill"
+                  MediaOpened="Video_MediaOpened" MediaEnded="Video_MediaEnded" MediaFailed="Video_MediaFailed"
+                  IsMuted="True" Volume="0" ScrubbingEnabled="False" Visibility="Collapsed" />
+    <Image x:Name="GifImage" Stretch="UniformToFill" SnapsToDevicePixels="True" Visibility="Collapsed" />
+    <Border x:Name="ErrorOverlay" Background="#99000000" Visibility="Collapsed">
+      <TextBlock x:Name="ErrorText" Foreground="White" TextWrapping="Wrap" TextAlignment="Center"
+                 HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="700" FontSize="18" Margin="40" />
+    </Border>
+  </Grid>
+</Window>

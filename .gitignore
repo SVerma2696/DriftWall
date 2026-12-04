@@ -1,0 +1,17 @@
+# Things the build makes. They can always be made again, so they don't go in git.
+bin/
+obj/
+out/
+release/
+.vs/
+*.user
+*.suo
+*.log
+
+# Your own data when you try portable mode.
+DriftWall-data/
+portable.txt
+
+# Optional extras you add yourself (they have their own licenses).
+libmpv-2.dll
+ffmpeg.exe
