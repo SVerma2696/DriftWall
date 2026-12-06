@@ -23,6 +23,11 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      # Checks the library rules (removing never touches your files, undo, finding moved files,
+      # deleting only DriftWall's own copies). If any test fails, nothing gets built or released.
+      - name: Run the tests
+        run: dotnet test tests/DriftWall.Tests -c Release
+
       - name: Build the big .exe (works on any PC)
         run: dotnet publish DriftWall.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o out/x64
 

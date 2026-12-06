@@ -30,9 +30,12 @@ then delete this comment and the two lines below it will show up.
 - Reacts to Windows events right away, instead of checking every few seconds.
 
 **Library**
-- Thumbnails, drag and drop (files or whole folders), double-click to apply, Delete key to remove.
+- Thumbnails, drag and drop (files or whole folders), double-click to apply, right-click menu.
+- **Remove from library** (button, right-click, or the Delete key) works on several wallpapers at once, and has an **Undo** button. It only takes them off DriftWall's list: your files are never deleted, moved, or renamed. DriftWall can also delete the copies it made itself (optimized copies and loops), but only inside its own "made" folder.
 - Watched folders: new clips you drop into a folder appear automatically, once they have finished copying.
 - Files on a USB drive or in OneDrive that are not available stay in the library, marked **Missing**.
+- Moved a file? **Locate file…** points the wallpaper at its new spot and keeps its credit, license, and screens. Files you add, drop, or put in a watched folder with the same name and size as a missing wallpaper are re-linked automatically, and **Look for missing files…** searches a folder for them.
+- Optional: remove wallpapers that have been missing for more than a number of days you choose (off by default).
 - Shuffle every N minutes, or a day wallpaper and a night wallpaper that switch at sunrise and sunset (worked out offline from your latitude and longitude) or at fixed times.
 - Credit, license, and source fields for each clip.
 

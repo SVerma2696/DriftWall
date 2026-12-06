@@ -39,6 +39,8 @@ public sealed class LibraryEntry
     public string? CostDetails { get; set; }
     public string? OptimizedPath { get; set; } // a smaller copy made for your screen
     public string? LitePath { get; set; }      // an even smaller copy for battery time
+    public long? FileSize { get; set; }        // how big the file was, so we can spot it again if it moves
+    public DateTime? MissingSince { get; set; } // when we first noticed the file was gone (empty while it is there)
 }
 
 public sealed class AppSettings
@@ -82,6 +84,10 @@ public sealed class AppSettings
 
     // Folders we keep an eye on. New files there join the library.
     public List<string> WatchFolders { get; set; } = [];
+
+    // Take wallpapers off the list after their file has been missing this many days. 0 means "never" (the default),
+    // because files on a USB drive or in OneDrive can be gone for a while and come back.
+    public int RemoveMissingAfterDays { get; set; } = 0;
 
     public LibraryEntry? Find(string? path) =>
         path is null ? null : Library.FirstOrDefault(e => string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase));

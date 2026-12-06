@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Tests for DriftWall's library rules (removing, undo, finding moved files, deleting copies safely).
+       Run them with:  dotnet test tests\DriftWall.Tests -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The tests use the app's own files, so they check exactly the code the app runs.
+         These two files have no windows or buttons in them, so no screen is needed. -->
+    <Compile Include="..\..\Library.cs" Link="App\Library.cs" />
+    <Compile Include="..\..\Settings.cs" Link="App\Settings.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+</Project>

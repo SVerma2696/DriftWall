@@ -12,6 +12,17 @@ release/
 DriftWall-data/
 portable.txt
 
+# My own test clips. Each one belongs to whoever made it and has its own license,
+# so they must never be published.
+Wallpapers/
+
+# Check-up (diagnosis) scripts and their reports. They can show details about your own PC,
+# so they never go in git.
+*diagnose*
+*diagnosis*
+*diagnostic*
+diagnostics/
+
 # Optional extras you add yourself (they have their own licenses).
 libmpv-2.dll
 ffmpeg.exe

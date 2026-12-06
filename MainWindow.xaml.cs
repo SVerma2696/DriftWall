@@ -25,6 +25,10 @@ public partial class MainWindow : Window
     private bool? _wasDay;
     private bool _fillingIn; // true while we copy settings into the boxes, so the boxes don't "change" settings back
     private CancellationTokenSource? _toolCancel;
+    private readonly DispatcherTimer _noticeTimer = new() { Interval = TimeSpan.FromSeconds(10) };
+    private RemovalRecord? _undo;          // the last removal, while its Undo button is showing
+    private int _dismissedMissingCount = -1; // "Dismiss" hides the missing bar until this number changes
+    private DateTime _lastMissingCheck;    // when we last looked for wallpapers missing too long
 
     public MainWindow(AppSettings settings)
     {
@@ -44,6 +48,7 @@ public partial class MainWindow : Window
         FillInSettings();
         RefreshScreens();
         RefreshStatuses();
+        RemoveMissingTooLong(); // only does something if that setting is on (it is off at first)
         ShowDetails();
         UpdateToolsAvailability();
         UpdateEngineStatus();
@@ -57,6 +62,7 @@ public partial class MainWindow : Window
         WallpaperService.Current.StateChanged += OnServiceChanged;
         _clock.Tick += (_, _) => OnClockTick();
         _clock.Start();
+        _noticeTimer.Tick += (_, _) => HideNotice();
         OnServiceChanged();
     }
 
@@ -148,54 +154,131 @@ public partial class MainWindow : Window
     private void AddPaths(IEnumerable<string> paths, bool select, LibraryEntry? copyCreditFrom = null)
     {
         WallpaperItem? first = null;
+        int found = 0;
         foreach (var path in paths.Where(MediaFiles.IsMedia))
         {
             if (_settings.Find(path) is not null) continue;
+
+            // Same name and same size as a wallpaper whose file went missing? Then it's that file, moved.
+            // Point the old wallpaper at it instead of adding a second copy of it.
+            if (LibraryLogic.FindMovedMatch(_settings, path) is { } moved && _items.FirstOrDefault(i => i.Entry == moved) is { } movedItem)
+            {
+                Relink(movedItem, path, keepCopies: true);
+                found++;
+                continue;
+            }
+
             var entry = new LibraryEntry
             {
                 Path = path,
                 Credit = copyCreditFrom?.Credit,
                 License = copyCreditFrom?.License,
                 SourceUrl = copyCreditFrom?.SourceUrl,
+                FileSize = SizeInBytes(path), // remembered so we can spot this file again if it ever moves
             };
             _settings.Library.Add(entry);
             var item = AddItem(entry); // add every file to the list, not just the first one
             first ??= item;
         }
-        if (first is null) return;
+        if (first is null && found == 0) return;
         SaveSettings();
         RefreshStatuses();
-        if (select || WallpaperList.SelectedItem is null) WallpaperList.SelectedItem = first;
+        if (found > 0)
+        {
+            WallpaperService.Current.SettingsChanged(); // a found file may be one that should be playing
+            ShowNotice(found == 1 ? "Found 1 moved wallpaper." : $"Found {found} moved wallpapers.");
+        }
+        if (first is not null && (select || WallpaperList.SelectedItem is null))
+        {
+            WallpaperList.SelectedItems.Clear();
+            WallpaperList.SelectedItem = first;
+        }
     }
 
-    private void RemoveItem(WallpaperItem item)
+    /// <summary>
+    /// The one place that takes wallpapers off the list. It NEVER deletes, moves or renames your files:
+    /// it only changes DriftWall's list (settings.json). Afterwards you get an Undo button for about 10 seconds.
+    /// </summary>
+    /// <param name="askAboutCopies">True to offer to delete the copies DriftWall made for these wallpapers.</param>
+    /// <param name="message">What the little message says. Leave it empty for "Removed 3 wallpapers."</param>
+    private void RemoveItem(IReadOnlyCollection<WallpaperItem> items, bool askAboutCopies = true, string? message = null)
     {
-        bool wasPlaying = item.Path.Equals(_settings.ActivePath, StringComparison.OrdinalIgnoreCase) ||
-                          _settings.ScreenPaths.Values.Contains(item.Path, StringComparer.OrdinalIgnoreCase);
-        if (item.Path.Equals(_settings.ActivePath, StringComparison.OrdinalIgnoreCase)) _settings.ActivePath = null;
-        foreach (var key in _settings.ScreenPaths.Where(p => p.Value.Equals(item.Path, StringComparison.OrdinalIgnoreCase)).Select(p => p.Key).ToList())
-            _settings.ScreenPaths.Remove(key);
-        if (item.Path.Equals(_settings.DayPath, StringComparison.OrdinalIgnoreCase)) _settings.DayPath = null;
-        if (item.Path.Equals(_settings.NightPath, StringComparison.OrdinalIgnoreCase)) _settings.NightPath = null;
-        _settings.Library.Remove(item.Entry);
-        _items.Remove(item);
+        if (items.Count == 0) return;
+        var record = LibraryLogic.Remove(_settings, items.Select(i => i.Entry));
+        foreach (var item in items) _items.Remove(item);
         SaveSettings();
 
-        if (wasPlaying)
+        if (record.WasInUse)
         {
+            // One of them was on screen. Show what's left, or stop if nothing is.
             bool anythingLeft = _settings.Mode == ScreenMode.Span ? _settings.ActivePath is not null : _settings.ScreenPaths.Count > 0;
             if (anythingLeft) WallpaperService.Current.Play(); else WallpaperService.Current.Stop();
         }
         RefreshStatuses();
+
+        // Done after the wallpaper changed, so a copy that was playing is no longer in use.
+        if (askAboutCopies) OfferToDeleteCopies(record.Entries);
+
+        _undo = record;
+        ShowNotice(message ?? (record.Count == 1 ? $"Removed \"{items.First().Name}\"." : $"Removed {record.Count} wallpapers."), canUndo: true);
+    }
+
+    /// <summary>Asks once if DriftWall should also delete the copies it made (optimized copies and loops) for these wallpapers.</summary>
+    private void OfferToDeleteCopies(IReadOnlyList<LibraryEntry> removed)
+    {
+        var copies = LibraryLogic.CopiesOf(_settings, removed, MediaTools.OutputFolder);
+        if (copies.Count == 0) return;
+        string these = removed.Count == 1 ? "this wallpaper" : "these wallpapers";
+        string files = copies.Count == 1 ? "1 file" : $"{copies.Count} files";
+        if (MessageBox.Show(this,
+                $"Also delete the copies DriftWall made for {these}? ({files}, {Megabytes(LibraryLogic.SizeOf(copies))})\n\n" +
+                "Your original files are not touched.",
+                "DriftWall", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+            return;
+        var result = LibraryLogic.DeleteCopies(_settings, copies, MediaTools.OutputFolder);
+        if (result.Failed.Count > 0)
+            MessageBox.Show(this, $"{result.Failed.Count} of the copies couldn't be deleted right now (maybe they are still in use).\n" +
+                                  "You can try again later with \"Clean up unused copies\" on the App tab.", "DriftWall");
+    }
+
+    private void Undo_Click(object sender, RoutedEventArgs e)
+    {
+        if (_undo is not { } record) return;
+        _undo = null;
+        var restored = LibraryLogic.Undo(_settings, record);
+        foreach (var entry in restored)
+        {
+            // The list on screen is kept in the same order as the library, so this puts it back in its old spot.
+            var item = new WallpaperItem(entry);
+            _items.Insert(Math.Min(_settings.Library.IndexOf(entry), _items.Count), item);
+            _ = LoadThumbnailAsync(item);
+        }
+        SaveSettings();
+        FillInSettings(); // so the day and night choices show up again
+        if (record.WasInUse) WallpaperService.Current.Play();
+        RefreshStatuses();
+        ShowNotice(restored.Count == 1 ? "Put 1 wallpaper back." : $"Put {restored.Count} wallpapers back.");
+    }
+
+    /// <summary>Points a wallpaper at its file's new spot, and redraws its row.</summary>
+    private void Relink(WallpaperItem item, string newPath, bool keepCopies)
+    {
+        LibraryLogic.Relink(_settings, item.Entry, newPath, keepCopies);
+        item.IsMissing = false;
+        item.Refresh();
+        _ = LoadThumbnailAsync(item); // it may be a different picture now
     }
 
     /// <summary>Updates the little labels: "All screens", "Screen 2", "Missing"...</summary>
     private void RefreshStatuses()
     {
+        // Remember file sizes and when files went missing (used to find moved files, and by the auto-cleanup).
+        if (LibraryLogic.UpdateMissingInfo(_settings, DateTime.Now)) SaveSettings();
+
         var screens = Monitors.All();
         foreach (var item in _items)
         {
-            item.IsMissing = !File.Exists(item.Path) && !File.Exists(item.Entry.OptimizedPath);
+            item.IsMissing = LibraryLogic.IsMissing(item.Entry);
             string status = "";
             if (_settings.Mode == ScreenMode.Span && item.Path.Equals(_settings.ActivePath, StringComparison.OrdinalIgnoreCase))
                 status = screens.Count > 1 ? "All screens" : "Active";
@@ -212,6 +295,132 @@ public partial class MainWindow : Window
             item.Refresh();
         }
         EmptyHint.Visibility = _items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        LocateButton.Visibility = Selected is { IsMissing: true } && SelectedItems.Count == 1 ? Visibility.Visible : Visibility.Collapsed;
+
+        // The bar above the list: "3 wallpapers can't be found."
+        int missing = _items.Count(i => i.IsMissing);
+        MissingText.Text = missing == 1 ? "1 wallpaper can't be found." : $"{missing} wallpapers can't be found.";
+        MissingBar.Visibility = missing > 0 && missing != _dismissedMissingCount ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void DismissMissing_Click(object sender, RoutedEventArgs e)
+    {
+        _dismissedMissingCount = _items.Count(i => i.IsMissing); // comes back if more go missing (or some are found)
+        MissingBar.Visibility = Visibility.Collapsed;
+    }
+
+    private void RemoveMissing_Click(object sender, RoutedEventArgs e)
+    {
+        var missing = _items.Where(i => i.IsMissing).ToList();
+        if (missing.Count == 0) return;
+        var names = string.Join("\n", missing.Take(15).Select(i => "•  " + i.Name)) +
+                    (missing.Count > 15 ? $"\n…and {missing.Count - 15} more" : "");
+        string these = missing.Count == 1 ? "this wallpaper" : $"these {missing.Count} wallpapers";
+        if (MessageBox.Show(this, $"Remove {these} from your library?\n\n{names}\n\nThe files themselves are not touched.",
+                "DriftWall", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+            return;
+        RemoveItem(missing);
+    }
+
+    private async void LookForMissing_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog { Title = "Where might the missing files be now?" };
+        if (dialog.ShowDialog(this) != true) return;
+        var folder = dialog.FolderName;
+
+        // Only file names we are looking for are worth checking.
+        var wanted = _items.Where(i => i.IsMissing).Select(i => Path.GetFileName(i.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int missingBefore = _items.Count(i => i.IsMissing);
+        ShowNotice("Looking for missing files…");
+        List<string> candidates;
+        try
+        {
+            // Looking through a big folder can take a while, so do it in the background.
+            candidates = await Task.Run(() => Directory
+                .EnumerateFiles(folder, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true })
+                .Where(f => wanted.Contains(Path.GetFileName(f)))
+                .ToList());
+        }
+        catch (Exception ex)
+        {
+            ShowNotice("Couldn't look in that folder: " + ex.Message);
+            return;
+        }
+
+        // The same check as when adding files: same name AND same size.
+        AddPaths(candidates.Where(f => LibraryLogic.FindMovedMatch(_settings, f) is not null).ToList(), select: false);
+        int stillMissing = _items.Count(i => i.IsMissing);
+        int unknownSize = _items.Count(i => i.IsMissing && i.Entry.FileSize is null);
+        int foundNow = missingBefore - stillMissing;
+        if (foundNow <= 0)
+        {
+            string text = "No moved files found there. DriftWall looks for the same file name and the same size.";
+            if (unknownSize > 0)
+                text += $"\n\n{unknownSize} of the missing wallpapers were added before DriftWall started remembering file sizes, " +
+                        "so it can't be sure which file is theirs. Pick one and use \"Locate file…\" instead.";
+            HideNotice();
+            MessageBox.Show(this, text, "DriftWall");
+        }
+    }
+
+    private void LocateFile_Click(object sender, RoutedEventArgs e)
+    {
+        if (Selected is not { } item) return;
+        var dialog = new OpenFileDialog
+        {
+            Title = $"Where is \"{item.Name}\" now?",
+            Filter = MediaFiles.DialogFilter,
+            FileName = Path.GetFileName(item.Path),
+        };
+        if (Path.GetDirectoryName(item.Path) is { } oldFolder && Directory.Exists(oldFolder)) dialog.InitialDirectory = oldFolder;
+        if (dialog.ShowDialog(this) != true) return;
+
+        var chosen = dialog.FileName;
+        if (string.Equals(chosen, item.Path, StringComparison.OrdinalIgnoreCase)) { RefreshStatuses(); return; }
+        if (_settings.Find(chosen) is not null)
+        {
+            MessageBox.Show(this, "That file is already in your library as another wallpaper.", "DriftWall");
+            return;
+        }
+        // If it is surely the same file, keep the optimized copies. If it might be a different one, they don't fit any more.
+        Relink(item, chosen, keepCopies: LibraryLogic.IsSameFile(item.Entry, chosen));
+        SaveSettings();
+        RefreshStatuses();
+        ShowDetails();
+        WallpaperService.Current.SettingsChanged(); // if it should be playing, it can now
+        ShowNotice($"\"{item.Name}\" found again.");
+    }
+
+    /// <summary>Removes wallpapers missing for longer than the App tab says. Off unless you turn it on.</summary>
+    private void RemoveMissingTooLong()
+    {
+        _lastMissingCheck = DateTime.Now;
+        int days = _settings.RemoveMissingAfterDays;
+        var tooOld = LibraryLogic.MissingTooLong(_settings, DateTime.Now, days);
+        var items = _items.Where(i => tooOld.Contains(i.Entry)).ToList();
+        // Goes through the normal remove, so the Undo button shows up. The files are not touched (they're gone anyway).
+        if (items.Count > 0)
+            RemoveItem(items, askAboutCopies: false,
+                message: $"Removed {items.Count} wallpaper{(items.Count == 1 ? "" : "s")} missing for over {days} days.");
+    }
+
+    // ---- The little message next to the status, like "Removed 3 wallpapers. [Undo]" ----
+
+    private void ShowNotice(string text, bool canUndo = false)
+    {
+        NoticeText.Text = text;
+        UndoButton.Visibility = canUndo ? Visibility.Visible : Visibility.Collapsed;
+        if (!canUndo) _undo = null; // a new message means the old removal can't be undone any more
+        NoticeBar.Visibility = Visibility.Visible;
+        _noticeTimer.Stop();
+        _noticeTimer.Start(); // goes away by itself after about 10 seconds
+    }
+
+    private void HideNotice()
+    {
+        _noticeTimer.Stop();
+        NoticeBar.Visibility = Visibility.Collapsed;
+        _undo = null;
     }
 
     private void RefreshScreens()
@@ -228,7 +437,10 @@ public partial class MainWindow : Window
         ScreenCombo.SelectedItem = targets.FirstOrDefault(t => t == previous) ?? targets[0];
     }
 
+    /// <summary>The wallpaper shown in the details panel (the first one picked).</summary>
     private WallpaperItem? Selected => WallpaperList.SelectedItem as WallpaperItem;
+    /// <summary>Every wallpaper picked in the list (Ctrl-click and Shift-click pick more than one).</summary>
+    private List<WallpaperItem> SelectedItems => WallpaperList.SelectedItems.Cast<WallpaperItem>().ToList();
 
     private void ShowDetails()
     {
@@ -236,6 +448,7 @@ public partial class MainWindow : Window
         DetailsPanel.IsEnabled = item is not null;
         SelectedName.Text = item?.Name ?? "Pick a wallpaper";
         SelectedPath.Text = item?.Path ?? "";
+        LocateButton.Visibility = item is { IsMissing: true } && SelectedItems.Count == 1 ? Visibility.Visible : Visibility.Collapsed;
         if (item is null)
         {
             SelectedInfo.Text = "";
@@ -243,7 +456,9 @@ public partial class MainWindow : Window
             return;
         }
         var notes = new List<string>();
-        if (item.IsMissing) notes.Add("This file can't be found. It stays in your library until you remove it.");
+        int picked = SelectedItems.Count;
+        if (picked > 1) notes.Add($"{picked} wallpapers picked. \"Remove from library\" works on all of them. The other buttons use \"{item.Name}\".");
+        if (item.IsMissing) notes.Add("This file can't be found. It stays in your library until you remove it. Moved it? Use \"Locate file…\".");
         if (File.Exists(item.Entry.OptimizedPath)) notes.Add("Plays the optimized copy made for your screen.");
         if (File.Exists(item.Entry.LitePath)) notes.Add("Has a light copy for battery time.");
         if (item.Entry.Cost is not null) notes.Add($"Weight: {item.Entry.Cost}. {item.Entry.CostDetails}");
@@ -312,13 +527,26 @@ public partial class MainWindow : Window
 
     private void WallpaperList_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Delete && Selected is { } item) RemoveItem(item);
+        if (e.Key == Key.Delete && SelectedItems is { Count: > 0 } picked) RemoveItem(picked);
         else if (e.Key == Key.Enter && Selected is { } chosen && ScreenCombo.SelectedItem is ScreenTarget target) SetWallpaper(chosen, target);
     }
 
+    // "Remove from library" (button and right-click menu): takes every picked wallpaper off the list. Files stay where they are.
     private void Remove_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is { } item) RemoveItem(item);
+        if (SelectedItems is { Count: > 0 } picked) RemoveItem(picked);
+    }
+
+    // Right-click menu: only show what makes sense for what is picked.
+    private void WallpaperList_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        var picked = SelectedItems;
+        if (picked.Count == 0) { e.Handled = true; return; } // right-clicked empty space: no menu
+        bool one = picked.Count == 1;
+        MenuSet.IsEnabled = one && !picked[0].IsMissing;
+        MenuShow.IsEnabled = one;
+        MenuLocate.Visibility = one && picked[0].IsMissing ? Visibility.Visible : Visibility.Collapsed;
+        MenuRemove.Header = one ? "Remove from library" : $"Remove {picked.Count} from library";
     }
 
     private void WallpaperList_SelectionChanged(object sender, SelectionChangedEventArgs e) => ShowDetails();
@@ -333,10 +561,16 @@ public partial class MainWindow : Window
         SaveSettings();
     }
 
+    // Opens File Explorer with the file picked. If the file is gone, opens the folder it used to be in.
     private void ShowInExplorer_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is { } item && File.Exists(item.Path))
+        if (Selected is not { } item) return;
+        if (File.Exists(item.Path))
             Process.Start("explorer.exe", $"/select,\"{item.Path}\"");
+        else if (Path.GetDirectoryName(item.Path) is { } folder && Directory.Exists(folder))
+            Process.Start("explorer.exe", $"\"{folder}\"");
+        else
+            MessageBox.Show(this, "Neither the file nor its folder can be found. If it was on a USB drive, plug it in.", "DriftWall");
     }
 
     // ---- Drag and drop ----
@@ -473,7 +707,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private static string SizeOf(string file) => File.Exists(file) ? $"{new FileInfo(file).Length / (1024.0 * 1024):0.#} MB" : "?";
+    private static string SizeOf(string file) => File.Exists(file) ? Megabytes(new FileInfo(file).Length) : "?";
+    private static string Megabytes(long bytes) => $"{bytes / (1024.0 * 1024):0.#} MB";
+    private static long? SizeInBytes(string file)
+    {
+        try { return new FileInfo(file).Length; }
+        catch { return null; }
+    }
 
     // ================= Settings tabs =================
 
@@ -509,6 +749,8 @@ public partial class MainWindow : Window
 
             StartWithWindowsCheck.IsChecked = StartupRegistration.IsEnabled;
             WatchFolderList.ItemsSource = _settings.WatchFolders.ToList();
+            AutoRemoveMissingCheck.IsChecked = _settings.RemoveMissingAfterDays > 0;
+            AutoRemoveDaysBox.Text = (_settings.RemoveMissingAfterDays > 0 ? _settings.RemoveMissingAfterDays : 30).ToString();
         }
         finally { _fillingIn = false; }
     }
@@ -537,6 +779,7 @@ public partial class MainWindow : Window
         _settings.UseLiteCopyOnBattery = LiteOnBatteryCheck.IsChecked == true;
         _settings.RespectReduceMotion = ReduceMotionCheck.IsChecked == true;
         _settings.SetStaticWallpaperWhenStopped = StaticWallpaperCheck.IsChecked == true;
+        _settings.RemoveMissingAfterDays = AutoRemoveMissingCheck.IsChecked == true ? Math.Clamp(Number(AutoRemoveDaysBox.Text, 30), 1, 3650) : 0;
     }
 
     private void Setting_Changed(object sender, RoutedEventArgs e)
@@ -600,6 +843,27 @@ public partial class MainWindow : Window
         Process.Start("explorer.exe", $"\"{SettingsStore.DataFolder}\"");
     }
 
+    // Deletes files in DriftWall's "made" folder that no wallpaper on the list uses. Never anything outside that folder.
+    private void CleanUpCopies_Click(object sender, RoutedEventArgs e)
+    {
+        var unused = LibraryLogic.UnusedCopies(_settings, MediaTools.OutputFolder);
+        if (unused.Count == 0)
+        {
+            CleanUpText.Text = "Nothing to clean up: every copy DriftWall made is still used.";
+            return;
+        }
+        string files = unused.Count == 1 ? "1 file" : $"{unused.Count} files";
+        if (MessageBox.Show(this,
+                $"Delete {files} that DriftWall made and no wallpaper uses any more? This frees {Megabytes(LibraryLogic.SizeOf(unused))}.\n\n" +
+                "They are only copies in DriftWall's \"made\" folder. Your original files are not touched, " +
+                "and you can make the copies again with \"Optimize for my PC\".",
+                "DriftWall", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+            return;
+        var result = LibraryLogic.DeleteCopies(_settings, unused, MediaTools.OutputFolder);
+        CleanUpText.Text = $"Deleted {result.Deleted} file{(result.Deleted == 1 ? "" : "s")} and freed {Megabytes(result.BytesFreed)}." +
+                           (result.Failed.Count > 0 ? $" {result.Failed.Count} couldn't be deleted (maybe in use)." : "");
+    }
+
     private static void Pick(ComboBox box, string tag) =>
         box.SelectedItem = box.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == tag) ?? box.Items[0];
     private static string TagOf(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
@@ -613,6 +877,7 @@ public partial class MainWindow : Window
     private void OnClockTick()
     {
         RefreshStatuses();
+        if (DateTime.Now - _lastMissingCheck >= TimeSpan.FromDays(1)) RemoveMissingTooLong(); // once a day
         if (!WallpaperService.Current.IsRunning) return;
 
         if (_settings.DayNightEnabled && (_settings.DayPath ?? _settings.NightPath) is not null)
@@ -712,6 +977,9 @@ public sealed class WallpaperItem : INotifyPropertyChanged
     /// <summary>Tells the screen to redraw this row.</summary>
     public void Refresh()
     {
+        Changed(nameof(IsMissing)); // the row looks different when the file is missing
+        Changed(nameof(Name));      // the file may have a new name after "Locate file…"
+        Changed(nameof(Path));
         Changed(nameof(Status));
         Changed(nameof(StatusBrush));
         Changed(nameof(Cost));

@@ -66,10 +66,38 @@
 
           <Border Style="{StaticResource Card}" Padding="6">
             <Grid>
-              <ListBox x:Name="WallpaperList" Background="Transparent" BorderThickness="0"
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+              </Grid.RowDefinitions>
+
+              <!-- A small bar that only shows up when some wallpapers' files can't be found. -->
+              <Border x:Name="MissingBar" Visibility="Collapsed" Background="#2A2318" CornerRadius="6" Padding="10,6" Margin="4,2,4,6">
+                <DockPanel>
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="Look for missing files…" Click="LookForMissing_Click" Margin="0,0,6,0"
+                            ToolTip="Pick a folder. DriftWall looks inside it (and its folders) for files with the same name and size." />
+                    <Button Content="Remove them" Click="RemoveMissing_Click" Margin="0,0,6,0"
+                            ToolTip="Takes them off this list. The files themselves are not touched." />
+                    <Button Content="Dismiss" Click="DismissMissing_Click" />
+                  </StackPanel>
+                  <TextBlock x:Name="MissingText" VerticalAlignment="Center" Foreground="{StaticResource WarningBrush}" TextWrapping="Wrap" />
+                </DockPanel>
+              </Border>
+
+              <!-- SelectionMode="Extended": Ctrl-click and Shift-click pick more than one wallpaper. -->
+              <ListBox x:Name="WallpaperList" Grid.Row="1" Background="Transparent" BorderThickness="0" SelectionMode="Extended"
                        SelectionChanged="WallpaperList_SelectionChanged" MouseDoubleClick="WallpaperList_MouseDoubleClick"
                        KeyDown="WallpaperList_KeyDown" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                       VirtualizingPanel.IsVirtualizing="True">
+                       VirtualizingPanel.IsVirtualizing="True" ContextMenuOpening="WallpaperList_ContextMenuOpening">
+                <ListBox.ContextMenu>
+                  <ContextMenu>
+                    <MenuItem x:Name="MenuSet" Header="Set as wallpaper" Click="SetWallpaper_Click" />
+                    <MenuItem x:Name="MenuRemove" Header="Remove from library" Click="Remove_Click" />
+                    <MenuItem x:Name="MenuShow" Header="Show in File Explorer" Click="ShowInExplorer_Click" />
+                    <MenuItem x:Name="MenuLocate" Header="Locate file…" Click="LocateFile_Click" />
+                  </ContextMenu>
+                </ListBox.ContextMenu>
                 <ListBox.ItemTemplate>
                   <DataTemplate>
                     <Grid Margin="4,6">
@@ -79,22 +107,40 @@
                         <ColumnDefinition Width="Auto" />
                       </Grid.ColumnDefinitions>
                       <Border Width="112" Height="63" CornerRadius="6" Background="#0B0C10" ClipToBounds="True">
-                        <Image Source="{Binding Thumbnail}" Stretch="UniformToFill" />
+                        <Grid>
+                          <Image x:Name="Thumb" Source="{Binding Thumbnail}" Stretch="UniformToFill" />
+                          <!-- Shown instead of the picture when the file can't be found. -->
+                          <StackPanel x:Name="NotFound" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center">
+                            <TextBlock Text="&#xE7BA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="20"
+                                       Foreground="{StaticResource WarningBrush}" HorizontalAlignment="Center" />
+                            <TextBlock Text="file not found" FontSize="11" Foreground="{StaticResource MutedBrush}" Margin="0,3,0,0" />
+                          </StackPanel>
+                        </Grid>
                       </Border>
                       <StackPanel Grid.Column="1" Margin="12,2,8,0" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="NameText" Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                         <TextBlock Text="{Binding FormatLine}" Foreground="{StaticResource MutedBrush}" FontSize="12"
                                    Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
                       </StackPanel>
                       <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right">
                         <TextBlock Text="{Binding Status}" Foreground="{Binding StatusBrush}" FontWeight="SemiBold" TextAlignment="Right" />
-                        <TextBlock Text="{Binding Cost}" Foreground="{StaticResource MutedBrush}" FontSize="12" TextAlignment="Right" />
+                        <TextBlock x:Name="CostText" Text="{Binding Cost}" Foreground="{StaticResource MutedBrush}" FontSize="12" TextAlignment="Right" />
                       </StackPanel>
                     </Grid>
+                    <!-- When the file is missing: dim the picture area, gray the name, and hide "Light/Medium/Heavy"
+                         (it was measured for a file that isn't there). The orange "Missing" label stays. -->
+                    <DataTemplate.Triggers>
+                      <DataTrigger Binding="{Binding IsMissing}" Value="True">
+                        <Setter TargetName="Thumb" Property="Opacity" Value="0.25" />
+                        <Setter TargetName="NotFound" Property="Visibility" Value="Visible" />
+                        <Setter TargetName="NameText" Property="Foreground" Value="{StaticResource MutedBrush}" />
+                        <Setter TargetName="CostText" Property="Visibility" Value="Collapsed" />
+                      </DataTrigger>
+                    </DataTemplate.Triggers>
                   </DataTemplate>
                 </ListBox.ItemTemplate>
               </ListBox>
-              <TextBlock x:Name="EmptyHint" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+              <TextBlock x:Name="EmptyHint" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
                          Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" MaxWidth="380" IsHitTestVisible="False"
                          Text="Drop GIFs or videos here, or press Add files.&#10;&#10;No ideas? See the README for free places to find clips and tools to make your own." />
             </Grid>
@@ -112,9 +158,13 @@
                 <ComboBox x:Name="ScreenCombo" HorizontalAlignment="Stretch" DisplayMemberPath="Label" />
                 <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                   <Button Content="Set as wallpaper" Click="SetWallpaper_Click" Style="{StaticResource Accent}" Margin="0,0,8,0" />
-                  <Button Content="Remove" Click="Remove_Click" ToolTip="Remove from the library (the file stays on your PC)" />
+                  <Button Content="Remove from library" Click="Remove_Click"
+                          ToolTip="Takes the selected wallpapers off this list. The files stay on your PC." />
                 </StackPanel>
-                <TextBlock Style="{StaticResource Hint}" Text="Tip: double-click a wallpaper to use it right away." />
+                <Button x:Name="LocateButton" Content="Locate file…" Click="LocateFile_Click" HorizontalAlignment="Left"
+                        Margin="0,8,0,0" Visibility="Collapsed"
+                        ToolTip="Moved the file? Pick it here. The credit, license and screen choices are kept." />
+                <TextBlock Style="{StaticResource Hint}" Text="Tip: double-click a wallpaper to use it right away. Ctrl-click or Shift-click to pick several, and right-click for more." />
 
                 <TextBlock Text="Credit and license" Style="{StaticResource SectionTitle}" />
                 <TextBlock Text="Made by" Style="{StaticResource Hint}" />
@@ -251,9 +301,24 @@
               <Button Content="Stop watching" Click="RemoveWatchFolder_Click" />
             </StackPanel>
 
+            <TextBlock Text="Missing wallpapers" Style="{StaticResource SectionTitle}" />
+            <StackPanel Orientation="Horizontal"
+                        ToolTip="Off by default. Keeping missing wallpapers on the list is handy for files on a USB drive or in OneDrive: they come back by themselves when the drive is plugged in or the file is downloaded again. Only the list changes. Your files are never deleted.">
+              <CheckBox x:Name="AutoRemoveMissingCheck" Content="Remove wallpapers that have been missing for more than"
+                        Click="Setting_Changed" VerticalAlignment="Center" />
+              <TextBox x:Name="AutoRemoveDaysBox" Width="60" Margin="8,0" LostFocus="Setting_Changed" VerticalAlignment="Center" />
+              <TextBlock Text="days" VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock Style="{StaticResource Hint}" Text="This only takes them off DriftWall's list (you can press Undo). It never deletes your files." />
+
             <TextBlock Text="Your files" Style="{StaticResource SectionTitle}" />
             <TextBlock x:Name="DataFolderText" Style="{StaticResource Hint}" />
-            <Button Content="Open DriftWall's folder" Click="OpenDataFolder_Click" HorizontalAlignment="Left" />
+            <StackPanel Orientation="Horizontal">
+              <Button Content="Open DriftWall's folder" Click="OpenDataFolder_Click" Margin="0,0,8,0" />
+              <Button Content="Clean up unused copies" Click="CleanUpCopies_Click"
+                      ToolTip="Deletes optimized copies and loops DriftWall made that no wallpaper on your list uses any more. Your own files are not touched." />
+            </StackPanel>
+            <TextBlock x:Name="CleanUpText" Style="{StaticResource Hint}" />
 
             <TextBlock Text="About" Style="{StaticResource SectionTitle}" />
             <TextBlock x:Name="AboutText" Style="{StaticResource Hint}" />
@@ -271,6 +336,14 @@
         <Button Content="Stop wallpaper" Click="Stop_Click" Margin="0,0,8,0" />
         <Button Content="Exit" Click="Exit_Click" ToolTip="Stop the wallpaper and close DriftWall completely" />
       </StackPanel>
+      <!-- A short message like "Removed 3 wallpapers. [Undo]". It goes away by itself after about 10 seconds. -->
+      <Border x:Name="NoticeBar" DockPanel.Dock="Right" Visibility="Collapsed" Background="{StaticResource PanelBrush}"
+              CornerRadius="6" Padding="10,4" Margin="0,0,12,0">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock x:Name="NoticeText" VerticalAlignment="Center" />
+          <Button x:Name="UndoButton" Content="Undo" Click="Undo_Click" Margin="10,0,0,0" Padding="10,2" />
+        </StackPanel>
+      </Border>
       <TextBlock x:Name="StatusText" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
     </DockPanel>
   </Grid>
