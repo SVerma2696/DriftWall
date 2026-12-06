@@ -155,6 +155,7 @@ public sealed class WallpaperService
             return true;
         }
 
+        DesktopLayer.Problem = null;
         bool useMpv = _settings.Engine != VideoEngine.Windows && MpvPlayer.IsAvailable;
         foreach (var item in plan)
         {
@@ -274,7 +275,7 @@ public sealed class WallpaperService
         if (reason is not null) SetStatus(reason);
         else if (resting == _windows.Count) SetStatus("Resting: a window is covering the desktop");
         else if (resting > 0) SetStatus("Playing (resting on covered screens)");
-        else SetStatus("Playing");
+        else SetStatus(DesktopLayer.Problem ?? "Playing");
     }
 
     /// <summary>Returns why every wallpaper should rest, or null if they can play.</summary>

@@ -24,6 +24,7 @@ public partial class WallpaperWindow : Window
     private readonly bool _useMpv;
     private FitMode _fit;
     private IntPtr _handle;
+    private IntPtr _holder; // the plain window we sit inside on the new (24H2+) desktop, see DesktopLayer
     private MpvPlayer? _mpv;
     private string? _gifKey; // which shared set of GIF pictures we are using
 
@@ -70,6 +71,7 @@ public partial class WallpaperWindow : Window
         _handle = new WindowInteropHelper(this).EnsureHandle();
         Attached = DesktopLayer.Attach(_handle, Area);
         if (!Attached) return false;
+        _holder = DesktopLayer.HolderOf(_handle); // remember it, so we can throw it away when we close
         Show();
         // Showing a window can move it a little. Put it back exactly where it belongs.
         DesktopLayer.Reposition(_handle, Area);
@@ -328,5 +330,7 @@ public partial class WallpaperWindow : Window
         _frames.Clear();
         GifImage.Source = null;
         base.OnClosed(e);
+        DesktopLayer.RemoveHolder(_holder); // our window is gone, so its empty holder can go too
+        _holder = IntPtr.Zero;
     }
 }
