@@ -14,6 +14,10 @@
          These two files have no windows or buttons in them, so no screen is needed. -->
     <Compile Include="..\..\Library.cs" Link="App\Library.cs" />
     <Compile Include="..\..\Settings.cs" Link="App\Settings.cs" />
+    <Compile Include="..\..\Log.cs" Link="App\Log.cs" />
+    <Compile Include="..\..\Packs.cs" Link="App\Packs.cs" />
+    <Compile Include="..\..\SunTimes.cs" Link="App\SunTimes.cs" />
+    <Compile Include="..\..\MediaTools.cs" Link="App\MediaTools.cs" />
   </ItemGroup>
 
   <ItemGroup>

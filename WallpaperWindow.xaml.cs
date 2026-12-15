@@ -44,6 +44,14 @@ public partial class WallpaperWindow : Window
     /// </summary>
     public (int Width, int Height)? GifSize { get; set; }
 
+    /// <summary>How much memory this window's GIF pictures may use. WallpaperService shares the overall limit between GIFs.</summary>
+    public long GifMemoryBudget { get; set; } = GifComposer.DefaultMemoryBudget;
+
+    /// <summary>Why this wallpaper can't play, or null if it is fine. WallpaperService shows it in the status line.</summary>
+    public string? Problem { get; private set; }
+    /// <summary>Happens when this wallpaper finds out it can't play.</summary>
+    public event Action? ProblemChanged;
+
     private bool IsGif => Path.GetExtension(FilePath).Equals(".gif", StringComparison.OrdinalIgnoreCase);
 
     public WallpaperWindow(string path, RECT area, FitMode fit, bool smoothLoops, bool useMpv)
@@ -125,7 +133,11 @@ public partial class WallpaperWindow : Window
             if (_useMpv) StartMpv();
             else LoadWithWindowsPlayer();
         }
-        catch (Exception ex) { ShowError($"Unable to load this wallpaper.\n{ex.Message}"); }
+        catch (Exception ex)
+        {
+            Log.Error("Loading wallpaper " + FilePath, ex);
+            ShowError($"Unable to load this wallpaper.\n{ex.Message}");
+        }
     }
 
     private void LoadWithWindowsPlayer()
@@ -203,6 +215,7 @@ public partial class WallpaperWindow : Window
     private void Video_MediaFailed(object sender, ExceptionRoutedEventArgs e)
     {
         if (sender != _front) { _back.Source = null; return; } // the helper player failing is not a big deal
+        Log.Error("Playing video " + FilePath, e.ErrorException ?? new Exception("unknown video error"));
         ShowError("Windows could not play this video. MP4 with H.264 video works best.\n" +
                   "Tip: use \"Optimize for my PC\" in DriftWall to convert it, or add libmpv-2.dll to play more formats.\n\n" +
                   (e.ErrorException?.Message ?? "Unknown video error."));
@@ -216,23 +229,26 @@ public partial class WallpaperWindow : Window
         maxWidth = Math.Max(1, maxWidth);
         maxHeight = Math.Max(1, maxHeight);
         var path = FilePath;
+        long budget = GifMemoryBudget;
         List<GifFrame> frames;
         try
         {
             // If another window already made these pictures, we share them instead of making them again.
-            _gifKey = GifCache.KeyFor(path, maxWidth, maxHeight);
+            _gifKey = GifCache.KeyFor(path, maxWidth, maxHeight, budget);
             // Building all the GIF pictures takes a while, so we do it on a helper thread.
             // That way DriftWall does not freeze while it works.
-            frames = await GifCache.Acquire(_gifKey, () => RunOnHelperThread(() =>
+            frames = await GifCache.Acquire(_gifKey, cancel => RunOnHelperThread(() =>
             {
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 var decoder = new GifBitmapDecoder(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
                 if (decoder.Frames.Count == 0) throw new InvalidDataException("The GIF has no frames.");
-                return GifComposer.Compose(decoder, maxWidth, maxHeight).ToList();
+                return GifComposer.Compose(decoder, maxWidth, maxHeight, budget, cancel).ToList();
             }));
         }
+        catch (OperationCanceledException) { return; } // nobody needs it any more (you picked something else)
         catch (Exception ex)
         {
+            Log.Error("Loading GIF " + path, ex);
             if (!_closed) ShowError($"Unable to load this GIF.\n{ex.Message}");
             return;
         }
@@ -307,13 +323,20 @@ public partial class WallpaperWindow : Window
             bitmap.Freeze();
             return bitmap;
         }
-        catch { return null; }
+        catch (Exception ex)
+        {
+            Log.Error("Taking a picture of the wallpaper", ex);
+            return null;
+        }
     }
 
     private void ShowError(string message)
     {
         ErrorText.Text = message;
         ErrorOverlay.Visibility = Visibility.Visible;
+        // Also tell WallpaperService, so the status line doesn't keep saying "Playing" when it isn't.
+        Problem = message.Split('\n')[0];
+        ProblemChanged?.Invoke();
     }
 
     protected override void OnClosed(EventArgs e)

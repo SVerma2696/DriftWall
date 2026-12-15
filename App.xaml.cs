@@ -53,6 +53,14 @@ public partial class App : Application
         // Keep running even when no window is open (the wallpaper still plays).
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
+        // Write problems into driftwall.log in DriftWall's folder, including any crash, so they can be found later.
+        Log.Folder = SettingsStore.DataFolder;
+        DispatcherUnhandledException += (_, args) => Log.Error("Crash", args.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            if (args.ExceptionObject is Exception ex) Log.Error("Crash (helper thread)", ex);
+        };
+
         var settings = SettingsStore.Load();
         _messages = new MessageWindow();
         _watcher = new PauseWatcher(_messages);

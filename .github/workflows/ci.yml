@@ -1,0 +1,33 @@
+# Checks every change on GitHub's computers.
+# Each time you push to main, or someone opens a pull request, this builds DriftWall
+# and runs all the tests. A red X on the commit means something broke.
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read # only needs to read the code
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      # Fails if the app doesn't build. Warnings are fine here, but we try to keep them at zero.
+      - name: Build the app
+        run: dotnet build DriftWall.csproj -c Release
+
+      # Library, settings, packs, sunrise/sunset and safe-file tests.
+      - name: Run the tests
+        run: dotnet test tests/DriftWall.Tests -c Release

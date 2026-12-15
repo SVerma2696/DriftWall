@@ -97,7 +97,13 @@ public static class LibraryLogic
         foreach (var entry in settings.Library)
         {
             var file = new FileInfo(entry.Path);
-            if (file.Exists && entry.FileSize != file.Length) { entry.FileSize = file.Length; changed = true; }
+            if (file.Exists && (entry.FileSize != file.Length || entry.Fingerprint is null))
+            {
+                // New or changed file: write down its size and fingerprint. (Only then, because a fingerprint means reading a little of the file.)
+                entry.FileSize = file.Length;
+                entry.Fingerprint = Fingerprint(file.FullName) ?? entry.Fingerprint;
+                changed = true;
+            }
 
             bool missing = !file.Exists && !File.Exists(entry.OptimizedPath);
             if (missing && entry.MissingSince is null) { entry.MissingSince = now; changed = true; }
@@ -115,17 +121,46 @@ public static class LibraryLogic
     // ---------------- Finding moved files again ----------------
 
     /// <summary>
-    /// If <paramref name="newFile"/> looks like a library file that went missing, returns that wallpaper.
-    /// "Looks like" means the same file name AND the same size. A name alone is not enough.
+    /// If <paramref name="newFile"/> is a library file that went missing, returns that wallpaper.
+    /// It must have the same file name, the same size AND the same fingerprint (the same bytes at its start and end).
+    /// Two different clips that only share a name and size are not mixed up.
     /// </summary>
     public static LibraryEntry? FindMovedMatch(AppSettings settings, string newFile)
     {
         var file = new FileInfo(newFile);
         if (!file.Exists || settings.Find(newFile) is not null) return null;
-        return settings.Library.FirstOrDefault(e =>
-            e.FileSize is { } size && size == file.Length &&
+        var candidates = settings.Library.Where(e =>
+            e.FileSize is { } size && size == file.Length && e.Fingerprint is not null &&
             string.Equals(Path.GetFileName(e.Path), file.Name, StringComparison.OrdinalIgnoreCase) &&
-            !File.Exists(e.Path));
+            !File.Exists(e.Path)).ToList();
+        if (candidates.Count == 0) return null;
+        var print = Fingerprint(file.FullName); // only read the file if the name and size already fit
+        return print is null ? null : candidates.FirstOrDefault(e => e.Fingerprint == print);
+    }
+
+    /// <summary>
+    /// A short code made from a file's size, its first 64 KB and its last 64 KB.
+    /// Same file, same code. Reading only those parts keeps it quick, even for big videos.
+    /// Returns null if the file can't be read.
+    /// </summary>
+    public static string? Fingerprint(string path)
+    {
+        const int Piece = 64 * 1024;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+            hash.AppendData(BitConverter.GetBytes(stream.Length));
+            var buffer = new byte[Piece];
+            hash.AppendData(buffer, 0, stream.ReadAtLeast(buffer, Piece, throwOnEndOfStream: false));
+            if (stream.Length > Piece)
+            {
+                stream.Seek(-Math.Min(Piece, stream.Length - Piece), SeekOrigin.End);
+                hash.AppendData(buffer, 0, stream.ReadAtLeast(buffer, Piece, throwOnEndOfStream: false));
+            }
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
+        catch { return null; }
     }
 
     /// <summary>
@@ -138,6 +173,7 @@ public static class LibraryLogic
         var oldPath = entry.Path;
         entry.Path = newFile;
         entry.FileSize = new FileInfo(newFile).Length;
+        entry.Fingerprint = Fingerprint(newFile);
         entry.MissingSince = null;
         entry.Cost = null;
         entry.CostDetails = null;
@@ -155,12 +191,12 @@ public static class LibraryLogic
         if (Same(settings.NightPath, oldPath)) settings.NightPath = newFile;
     }
 
-    /// <summary>True if <paramref name="newFile"/> is surely the same file the wallpaper had before (same name and size).</summary>
+    /// <summary>True if <paramref name="newFile"/> is surely the same file the wallpaper had before (same size and fingerprint).</summary>
     public static bool IsSameFile(LibraryEntry entry, string newFile)
     {
         var file = new FileInfo(newFile);
         return file.Exists && entry.FileSize == file.Length &&
-               string.Equals(Path.GetFileName(entry.Path), file.Name, StringComparison.OrdinalIgnoreCase);
+               entry.Fingerprint is not null && entry.Fingerprint == Fingerprint(file.FullName);
     }
 
     // ---------------- Copies DriftWall made ----------------

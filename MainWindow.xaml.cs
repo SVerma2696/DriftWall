@@ -42,6 +42,8 @@ public partial class MainWindow : Window
 
         _folderWatcher = new FolderWatcher(Dispatcher);
         _folderWatcher.FileAppeared += path => AddPaths([path], select: false);
+        // News got lost: look through the folder again. Files already in the library are skipped.
+        _folderWatcher.FolderNeedsRescan += folder => AddPaths(FolderWatcher.ScanNow([folder]), select: false);
         _folderWatcher.Watch(_settings.WatchFolders);
         AddPaths(FolderWatcher.ScanNow(_settings.WatchFolders), select: false);
 
@@ -55,7 +57,11 @@ public partial class MainWindow : Window
         UpdateSunInfo();
         AboutText.Text = $"DriftWall {typeof(App).Assembly.GetName().Version?.ToString(3)} · free and open source (MIT license)" +
                          (SettingsStore.IsPortable ? " · portable mode" : "");
-        DataFolderText.Text = "DriftWall keeps its settings and the copies it makes here: " + SettingsStore.DataFolder;
+        DataFolderText.Text = "DriftWall keeps its settings, the copies it makes, and a small error log (driftwall.log) here: " + SettingsStore.DataFolder;
+
+        // If the settings file was damaged and DriftWall had to use the backup, say so once, when the window first shows.
+        if (SettingsStore.LastLoadNote is { } note && !SettingsStore.ReadOnly) // (never pop up during the self-test)
+            Loaded += (_, _) => MessageBox.Show(this, note, "DriftWall");
 
         SourceInitialized += (_, _) => NativeMethods.UseDarkTitleBar(new WindowInteropHelper(this).Handle);
         Closing += MainWindow_Closing;
@@ -174,7 +180,8 @@ public partial class MainWindow : Window
                 Credit = copyCreditFrom?.Credit,
                 License = copyCreditFrom?.License,
                 SourceUrl = copyCreditFrom?.SourceUrl,
-                FileSize = SizeInBytes(path), // remembered so we can spot this file again if it ever moves
+                FileSize = SizeInBytes(path),                 // remembered so we can spot this file again if it ever moves
+                Fingerprint = LibraryLogic.Fingerprint(path), // and this makes sure it's really the same file
             };
             _settings.Library.Add(entry);
             var item = AddItem(entry); // add every file to the list, not just the first one
@@ -347,16 +354,16 @@ public partial class MainWindow : Window
             return;
         }
 
-        // The same check as when adding files: same name AND same size.
+        // The same check as when adding files: same name, same size AND same content (fingerprint).
         AddPaths(candidates.Where(f => LibraryLogic.FindMovedMatch(_settings, f) is not null).ToList(), select: false);
         int stillMissing = _items.Count(i => i.IsMissing);
-        int unknownSize = _items.Count(i => i.IsMissing && i.Entry.FileSize is null);
+        int unknownSize = _items.Count(i => i.IsMissing && (i.Entry.FileSize is null || i.Entry.Fingerprint is null));
         int foundNow = missingBefore - stillMissing;
         if (foundNow <= 0)
         {
-            string text = "No moved files found there. DriftWall looks for the same file name and the same size.";
+            string text = "No moved files found there. DriftWall looks for the same file name, the same size and the same content.";
             if (unknownSize > 0)
-                text += $"\n\n{unknownSize} of the missing wallpapers were added before DriftWall started remembering file sizes, " +
+                text += $"\n\n{unknownSize} of the missing wallpapers were added before DriftWall started remembering what their files look like, " +
                         "so it can't be sure which file is theirs. Pick one and use \"Locate file…\" instead.";
             HideNotice();
             MessageBox.Show(this, text, "DriftWall");
@@ -508,7 +515,11 @@ public partial class MainWindow : Window
             var (entry, _) = Packs.Import(dialog.FileName);
             AddPaths([entry.Path], select: true, copyCreditFrom: entry);
         }
-        catch (Exception ex) { MessageBox.Show(this, "Could not open this pack:\n" + ex.Message, "DriftWall"); }
+        catch (Exception ex)
+        {
+            Log.Error("Opening pack " + dialog.FileName, ex);
+            MessageBox.Show(this, "Could not open this pack:\n" + ex.Message, "DriftWall");
+        }
     }
 
     private void SetWallpaper_Click(object sender, RoutedEventArgs e)
@@ -652,7 +663,8 @@ public partial class MainWindow : Window
         {
             ToolProgress.IsIndeterminate = true;
             await Task.Delay(TimeSpan.FromSeconds(3), cancel); // let it settle in first
-            var (label, details) = await CostMeter.MeasureAsync(TimeSpan.FromSeconds(10));
+            var (label, details) = await CostMeter.MeasureAsync(TimeSpan.FromSeconds(10),
+                () => WallpaperService.Current.Status.StartsWith("Playing", StringComparison.Ordinal), cancel);
             ToolProgress.IsIndeterminate = false;
             item.Entry.Cost = label;
             item.Entry.CostDetails = details;
@@ -696,8 +708,12 @@ public partial class MainWindow : Window
             ToolStatus.Text = $"{what}… {p:P0}";
         });
         try { ToolStatus.Text = await job(progress, _toolCancel.Token); }
-        catch (OperationCanceledException) { ToolStatus.Text = "Cancelled."; }
-        catch (Exception ex) { ToolStatus.Text = "That didn't work: " + ex.Message; }
+        catch (OperationCanceledException) { ToolStatus.Text = "Cancelled. Nothing was changed."; }
+        catch (Exception ex)
+        {
+            Log.Error(what, ex);
+            ToolStatus.Text = "That didn't work: " + ex.Message;
+        }
         finally
         {
             _toolCancel.Dispose();
@@ -725,6 +741,7 @@ public partial class MainWindow : Window
         {
             Pick(FitCombo, _settings.Fit.ToString());
             Pick(EngineCombo, _settings.Engine.ToString());
+            Pick(GifMemoryCombo, _settings.GifMemoryLimitMb.ToString(CultureInfo.InvariantCulture));
             SmoothLoopsCheck.IsChecked = _settings.SmoothLoops;
             ShuffleCheck.IsChecked = _settings.ShuffleMinutes > 0;
             ShuffleMinutesBox.Text = (_settings.ShuffleMinutes > 0 ? _settings.ShuffleMinutes : 30).ToString();
@@ -761,6 +778,7 @@ public partial class MainWindow : Window
         _settings.Fit = Enum.TryParse<FitMode>(TagOf(FitCombo), out var fit) ? fit : FitMode.Fill;
         _settings.Engine = Enum.TryParse<VideoEngine>(TagOf(EngineCombo), out var engine) ? engine : VideoEngine.Automatic;
         _settings.SmoothLoops = SmoothLoopsCheck.IsChecked == true;
+        _settings.GifMemoryLimitMb = int.TryParse(TagOf(GifMemoryCombo), out var gifMb) ? gifMb : 512;
         _settings.ShuffleMinutes = ShuffleCheck.IsChecked == true ? Math.Clamp(Number(ShuffleMinutesBox.Text, 30), 1, 1440) : 0;
         _settings.DayNightEnabled = DayNightCheck.IsChecked == true;
         _settings.DayPath = (DayCombo.SelectedItem as WallpaperItem)?.Path;
@@ -835,6 +853,21 @@ public partial class MainWindow : Window
             MessageBox.Show(this, $"Could not change the startup setting:\n{ex.Message}", "DriftWall");
             StartWithWindowsCheck.IsChecked = StartupRegistration.IsEnabled;
         }
+    }
+
+    private void RestoreWallpaper_Click(object sender, RoutedEventArgs e)
+    {
+        if (_settings.OriginalWallpaper is null)
+        {
+            RestoreText.Text = "Nothing to put back: DriftWall hasn't changed your Windows wallpaper.";
+            return;
+        }
+        if (StaticWallpaper.RestoreOriginal(_settings))
+        {
+            SaveSettings();
+            RestoreText.Text = "Done. Your old Windows wallpaper is back (you see it when DriftWall stops).";
+        }
+        else RestoreText.Text = "That didn't work. You can pick a wallpaper in Windows Settings → Personalization → Background.";
     }
 
     private void OpenDataFolder_Click(object sender, RoutedEventArgs e)

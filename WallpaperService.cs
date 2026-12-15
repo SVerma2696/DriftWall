@@ -157,6 +157,12 @@ public sealed class WallpaperService
 
         DesktopLayer.Problem = null;
         bool useMpv = _settings.Engine != VideoEngine.Windows && MpvPlayer.IsAvailable;
+        // The GIF memory limit is for ALL GIFs together. Different GIFs on different screens share it.
+        // (The same GIF on several screens is only kept once, so it counts once.)
+        int differentGifs = plan.Select(p => p.FilePath)
+            .Where(f => Path.GetExtension(f).Equals(".gif", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        long gifBudget = Math.Max(32L * 1024 * 1024, Math.Clamp(_settings.GifMemoryLimitMb, 64, 4096) * 1024L * 1024 / Math.Max(1, differentGifs));
         foreach (var item in plan)
         {
             var window = new WallpaperWindow(item.FilePath, item.Area, _settings.Fit, _settings.SmoothLoops, useMpv)
@@ -165,7 +171,9 @@ public sealed class WallpaperService
                 // so they can share one set and use the memory only once.
                 GifSize = (plan.Where(p => p.FilePath == item.FilePath).Max(p => p.Area.Width),
                            plan.Where(p => p.FilePath == item.FilePath).Max(p => p.Area.Height)),
+                GifMemoryBudget = gifBudget,
             };
+            window.ProblemChanged += UpdatePauses; // so the status line can say it can't play
             if (!window.AttachAndShow())
             {
                 // The desktop is not ready (this happens right after you sign in). Try again soon.
@@ -272,7 +280,11 @@ public sealed class WallpaperService
         }
 
         if (_windows.Count == 0) return;
+        // A wallpaper that can't play (a broken file, a format Windows can't play...) must not be called "Playing".
+        var broken = _windows.Values.FirstOrDefault(w => w.Window.Problem is not null);
         if (reason is not null) SetStatus(reason);
+        else if (broken.Window is not null)
+            SetStatus($"Can't play \"{Path.GetFileName(broken.Item.FilePath)}\": {broken.Window.Problem}");
         else if (resting == _windows.Count) SetStatus("Resting: a window is covering the desktop");
         else if (resting > 0) SetStatus("Playing (resting on covered screens)");
         else SetStatus(DesktopLayer.Problem ?? "Playing");
@@ -299,7 +311,12 @@ public sealed class WallpaperService
         var pieces = new List<(BitmapSource, RECT)>();
         foreach (var (window, item) in _windows.Values)
             if (window.CaptureFrame() is { } frame) pieces.Add((frame, item.Area));
-        StaticWallpaper.Apply(pieces, _settings.Fit);
+        // Apply remembers your own Windows wallpaper first (once), so it can be put back later. Save that right away.
+        if (StaticWallpaper.Apply(pieces, _settings.Fit, _settings))
+        {
+            try { SettingsStore.Save(_settings); }
+            catch (Exception ex) { Log.Error("Saving settings after leaving a still picture", ex); }
+        }
     }
 
     private void SetStatus(string status)

@@ -1,9 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media.Imaging;
@@ -16,7 +14,10 @@ namespace DriftWall;
 /// </summary>
 public static class CostMeter
 {
-    public static async Task<(string Label, string Details)> MeasureAsync(TimeSpan howLong)
+    /// <param name="stillPlaying">Asked every half second. If the wallpaper stops playing during the test
+    /// (for example, a window gets maximized and it rests), the numbers would be wrong, so we stop and say so.</param>
+    /// <param name="cancel">Pressing Cancel stops the test right away.</param>
+    public static async Task<(string Label, string Details)> MeasureAsync(TimeSpan howLong, Func<bool> stillPlaying, CancellationToken cancel)
     {
         using var me = Process.GetCurrentProcess();
         me.Refresh();
@@ -27,7 +28,10 @@ public static class CostMeter
         // Look every half second and remember the most memory we saw.
         while (clock.Elapsed < howLong)
         {
-            await Task.Delay(500);
+            await Task.Delay(500, cancel);
+            if (!stillPlaying())
+                throw new InvalidOperationException("The wallpaper stopped or rested during the test (for example, a window covered it), " +
+                                                    "so the numbers would be wrong. Show the desktop and try again.");
             me.Refresh();
             biggestMemory = Math.Max(biggestMemory, me.PrivateMemorySize64);
         }
@@ -99,113 +103,14 @@ public static class Thumbnails
         [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory item);
 }
 
-/// <summary>
-/// Packs: a .zip with a wallpaper, how it should look, and who made it.
-/// There is no shop, so packs are how people share wallpapers (on GitHub, Reddit, Discord...).
-/// </summary>
-public static class Packs
-{
-    public const string DialogFilter = "DriftWall pack (*.zip)|*.zip";
-    private const string InfoFile = "driftwall-pack.json";
-
-    private sealed record PackInfo(string Name, string File, string? Credit, string? License, string? SourceUrl, FitMode Fit);
-
-    public static void Export(LibraryEntry entry, string zipPath, FitMode fit)
-    {
-        if (!File.Exists(entry.Path)) throw new FileNotFoundException("The wallpaper file is missing.", entry.Path);
-        if (File.Exists(zipPath)) File.Delete(zipPath);
-
-        var fileName = Path.GetFileName(entry.Path);
-        var info = new PackInfo(Path.GetFileNameWithoutExtension(entry.Path), fileName, entry.Credit, entry.License, entry.SourceUrl, fit);
-        using var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
-        zip.CreateEntryFromFile(entry.Path, fileName, CompressionLevel.NoCompression); // videos are already squeezed
-        using (var writer = new StreamWriter(zip.CreateEntry(InfoFile).Open()))
-            writer.Write(JsonSerializer.Serialize(info, new JsonSerializerOptions { WriteIndented = true }));
-        using (var writer = new StreamWriter(zip.CreateEntry("CREDITS.txt").Open()))
-            writer.Write($"Wallpaper: {info.Name}\nMade by: {entry.Credit ?? "(not given)"}\n" +
-                         $"License: {entry.License ?? "(not given)"}\nSource: {entry.SourceUrl ?? "(not given)"}\n\n" +
-                         "Shared with DriftWall. Please respect the license above.\n");
-    }
-
-    /// <summary>Opens a pack, copies its wallpaper into DriftWall's folder, and returns it as a library entry.</summary>
-    public static (LibraryEntry Entry, FitMode Fit) Import(string zipPath)
-    {
-        using var zip = ZipFile.OpenRead(zipPath);
-        var infoEntry = zip.GetEntry(InfoFile) ?? throw new InvalidDataException("This .zip is not a DriftWall pack.");
-        PackInfo info;
-        using (var stream = infoEntry.Open())
-            info = JsonSerializer.Deserialize<PackInfo>(stream) ?? throw new InvalidDataException("The pack's info file is broken.");
-
-        // Only take the plain file name, so a sneaky pack can't write files anywhere else.
-        var fileName = Path.GetFileName(info.File);
-        if (!MediaFiles.IsMedia(fileName)) throw new InvalidDataException("The pack does not hold a GIF or video.");
-        var media = zip.GetEntry(info.File) ?? zip.Entries.FirstOrDefault(e => e.Name == fileName)
-                    ?? throw new InvalidDataException("The wallpaper file is missing from the pack.");
-
-        // A folder name with a short code from the pack's full path, so two packs with the same name don't mix.
-        var folder = Path.Combine(SettingsStore.DataFolder, "packs", MediaTools.UniqueName(zipPath));
-        Directory.CreateDirectory(folder);
-        var target = Path.Combine(folder, fileName);
-        media.ExtractToFile(target, overwrite: true);
-        return (new LibraryEntry { Path = target, Credit = info.Credit, License = info.License, SourceUrl = info.SourceUrl }, info.Fit);
-    }
-}
-
-/// <summary>
-/// Works out sunrise and sunset from where you are on Earth (latitude and longitude).
-/// No internet needed: it is just math about how the Earth goes around the Sun.
-/// </summary>
-public static class SunTimes
-{
-    /// <returns>Sunrise and sunset in your local time. Null means the sun stays up (or down) all day.</returns>
-    public static (DateTime? Sunrise, DateTime? Sunset) For(DateTime day, double latitude, double longitude)
-    {
-        double Rad(double d) => d * Math.PI / 180;
-        double Deg(double r) => r * 180 / Math.PI;
-
-        // Days since 1 January 2000, at noon.
-        double n = Math.Round((day.Date - new DateTime(2000, 1, 1)).TotalDays) + 0.0008;
-        double meanNoon = n - longitude / 360;
-        double anomaly = (357.5291 + 0.98560028 * meanNoon) % 360;
-        double center = 1.9148 * Math.Sin(Rad(anomaly)) + 0.02 * Math.Sin(Rad(2 * anomaly)) + 0.0003 * Math.Sin(Rad(3 * anomaly));
-        double sunLongitude = (anomaly + center + 180 + 102.9372) % 360;
-        double noon = 2451545.0 + meanNoon + 0.0053 * Math.Sin(Rad(anomaly)) - 0.0069 * Math.Sin(Rad(2 * sunLongitude));
-        double tilt = Math.Asin(Math.Sin(Rad(sunLongitude)) * Math.Sin(Rad(23.4397)));
-        double cosHour = (Math.Sin(Rad(-0.833)) - Math.Sin(Rad(latitude)) * Math.Sin(tilt)) / (Math.Cos(Rad(latitude)) * Math.Cos(tilt));
-        if (cosHour < -1 || cosHour > 1) return (null, null);
-
-        double hour = Deg(Math.Acos(cosHour));
-        DateTime FromJulian(double j) => new DateTime(2000, 1, 1, 12, 0, 0, DateTimeKind.Utc).AddDays(j - 2451545.0).ToLocalTime();
-        return (FromJulian(noon - hour / 360), FromJulian(noon + hour / 360));
-    }
-
-    /// <summary>True if it is daytime right now.</summary>
-    public static bool IsDay(AppSettings s, DateTime now)
-    {
-        if (s.Latitude is double lat && s.Longitude is double lon)
-        {
-            var (rise, set) = For(now, lat, lon);
-            if (rise is null || set is null)
-            {
-                // The sun stays up all day in summer near the poles, and stays down in winter.
-                bool summer = (lat >= 0) == (now.Month is >= 4 and <= 9);
-                return summer;
-            }
-            return now >= rise && now < set;
-        }
-        var dayStarts = TimeSpan.TryParse(s.DayStarts, out var d) ? d : new TimeSpan(7, 0, 0);
-        var nightStarts = TimeSpan.TryParse(s.NightStarts, out var nt) ? nt : new TimeSpan(19, 0, 0);
-        var time = now.TimeOfDay;
-        return dayStarts <= nightStarts ? time >= dayStarts && time < nightStarts : time >= dayStarts || time < nightStarts;
-    }
-}
-
 /// <summary>Keeps an eye on folders. When a new GIF or video shows up there, it tells us.</summary>
 public sealed class FolderWatcher : IDisposable
 {
     private readonly List<FileSystemWatcher> _watchers = [];
     private readonly Dispatcher _dispatcher;
     public event Action<string>? FileAppeared;
+    /// <summary>Some news about a folder got lost, so everything in it should be looked at again.</summary>
+    public event Action<string>? FolderNeedsRescan;
 
     public FolderWatcher(Dispatcher dispatcher) => _dispatcher = dispatcher;
 
@@ -214,9 +119,21 @@ public sealed class FolderWatcher : IDisposable
         Dispose();
         foreach (var folder in folders.Where(Directory.Exists))
         {
-            var watcher = new FileSystemWatcher(folder) { IncludeSubdirectories = false, EnableRaisingEvents = true };
+            var watcher = new FileSystemWatcher(folder)
+            {
+                IncludeSubdirectories = false,
+                InternalBufferSize = 64 * 1024, // room for more news at once (the most Windows allows), so less gets lost
+            };
             watcher.Created += (_, e) => Tell(e.FullPath);
             watcher.Renamed += (_, e) => Tell(e.FullPath);
+            // Windows says "too much happened at once, I lost some of it" (or the folder went away for a moment).
+            // We can't know which files we missed, so we just look through the whole folder again.
+            watcher.Error += (_, e) =>
+            {
+                Log.Error("Watching " + folder, e.GetException());
+                _dispatcher.BeginInvoke(() => FolderNeedsRescan?.Invoke(folder));
+            };
+            watcher.EnableRaisingEvents = true;
             _watchers.Add(watcher);
         }
     }

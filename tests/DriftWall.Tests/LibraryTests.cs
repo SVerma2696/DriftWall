@@ -14,14 +14,17 @@ public sealed class TempFolder : IDisposable
 
     public TempFolder() => Directory.CreateDirectory(Root);
 
-    /// <summary>Makes a real file with <paramref name="size"/> bytes in it.</summary>
-    public string MakeFile(string relativePath, int size = 100)
+    /// <summary>
+    /// Makes a real file with <paramref name="size"/> bytes in it. Files with the same size and <paramref name="seed"/>
+    /// have exactly the same bytes; a different seed gives different bytes.
+    /// </summary>
+    public string MakeFile(string relativePath, int size = 100, int? seed = null)
     {
         // GetFullPath writes the path the way Windows does (with \), so it matches paths Windows gives back.
         var path = Path.GetFullPath(Path.Combine(Root, relativePath));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var bytes = new byte[size];
-        new Random(size).NextBytes(bytes); // the same "random" bytes every time
+        new Random(seed ?? size).NextBytes(bytes); // the same "random" bytes every time
         File.WriteAllBytes(path, bytes);
         return path;
     }
@@ -181,30 +184,57 @@ public class UndoTests
 
 public class RelinkTests
 {
-    private static (AppSettings Settings, LibraryEntry Entry) MissingEntry(TempFolder temp, string name, long size)
+    /// <summary>
+    /// A wallpaper whose file went missing. Like real life: the file existed, DriftWall wrote down its size and
+    /// fingerprint, and then the file was gone from that spot.
+    /// </summary>
+    private static (AppSettings Settings, LibraryEntry Entry) MissingEntry(TempFolder temp, string name, int size)
     {
         var settings = new AppSettings();
+        var original = temp.MakeFile(Path.Combine("old-place", name), size);
         var entry = new LibraryEntry
         {
-            Path = Path.Combine(temp.Root, "old-place", name), // this file doesn't exist any more
-            FileSize = size,
+            Path = original,
             Credit = "Someone",
             License = "Pexels License",
             SourceUrl = "https://example.com/clip",
             Cost = "Heavy",
         };
         settings.Library.Add(entry);
+        LibraryLogic.UpdateMissingInfo(settings, DateTime.Now); // writes down its size and fingerprint
+        File.Delete(original); // the test's own file: now it is "missing"
         return (settings, entry);
     }
 
     [Fact]
-    public void Same_name_and_same_size_is_a_match()
+    public void Same_name_size_and_content_is_a_match()
     {
         using var temp = new TempFolder();
         var (settings, entry) = MissingEntry(temp, "sunday-yes.mp4", 400);
         var moved = temp.MakeFile("Wallpapers/sunday-yes.mp4", 400);
 
         Assert.Same(entry, LibraryLogic.FindMovedMatch(settings, moved));
+    }
+
+    [Fact]
+    public void Same_name_and_size_but_different_content_is_not_a_match()
+    {
+        using var temp = new TempFolder();
+        var (settings, _) = MissingEntry(temp, "sunday-yes.mp4", 400);
+        var impostor = temp.MakeFile("Wallpapers/sunday-yes.mp4", 400, seed: 12345); // same name and size, other bytes
+
+        Assert.Null(LibraryLogic.FindMovedMatch(settings, impostor));
+    }
+
+    [Fact]
+    public void Fingerprint_is_the_same_for_the_same_bytes_and_different_for_different_bytes()
+    {
+        // The fingerprint reads the first and last 64 KB (these files are bigger than both together).
+        using var temp = new TempFolder();
+        var a = temp.MakeFile("a.mp4", 300_000, seed: 1);
+        var b = temp.MakeFile("b.mp4", 300_000, seed: 2);
+        Assert.NotEqual(LibraryLogic.Fingerprint(a), LibraryLogic.Fingerprint(b));
+        Assert.Equal(LibraryLogic.Fingerprint(a), LibraryLogic.Fingerprint(temp.MakeFile("c.mp4", 300_000, seed: 1)));
     }
 
     [Fact]

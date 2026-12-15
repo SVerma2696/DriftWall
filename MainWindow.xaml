@@ -222,6 +222,16 @@
             <CheckBox x:Name="SmoothLoopsCheck" Content="Smooth loops with the Windows player (runs two players, so more memory)" Click="PlayerSetting_Changed" />
             <TextBlock Style="{StaticResource Hint}" Text="Works best with MP4 (H.264). Other formats like WebM, MOV or AVI only play if Windows has the right codec, or if you use mpv." />
 
+            <TextBlock Text="Memory for GIFs (all screens together)" Style="{StaticResource Hint}" Margin="0,10,0,2" />
+            <ComboBox x:Name="GifMemoryCombo" Width="320" HorizontalAlignment="Left" SelectionChanged="PlayerSetting_Changed"
+                      ToolTip="GIFs keep every picture in memory. If a GIF needs more than this, DriftWall shows it a little smaller. Videos are not affected.">
+              <ComboBoxItem Content="128 MB (lightest, GIFs may look softer)" Tag="128" />
+              <ComboBoxItem Content="256 MB" Tag="256" />
+              <ComboBoxItem Content="512 MB (default)" Tag="512" />
+              <ComboBoxItem Content="1024 MB (sharpest big GIFs)" Tag="1024" />
+            </ComboBox>
+            <TextBlock Style="{StaticResource Hint}" Text="Tip: &quot;Optimize for my PC&quot; turns a GIF into a video, which uses far less memory than any of these." />
+
             <TextBlock Text="Change by itself" Style="{StaticResource SectionTitle}" />
             <StackPanel Orientation="Horizontal">
               <CheckBox x:Name="ShuffleCheck" Content="Shuffle the library every" Click="Setting_Changed" VerticalAlignment="Center" />
@@ -281,7 +291,10 @@
 
             <TextBlock Text="When the wallpaper stops" Style="{StaticResource SectionTitle}" />
             <CheckBox x:Name="StaticWallpaperCheck" Content="Leave the last frame behind as your normal Windows wallpaper" Click="Setting_Changed" />
-            <TextBlock Style="{StaticResource Hint}" Text="So your desktop doesn't jump back to the old picture when DriftWall stops, closes, or rests while locked. This changes your Windows wallpaper setting." />
+            <TextBlock Style="{StaticResource Hint}" Text="So your desktop doesn't jump back to the old picture when DriftWall stops, closes, or rests while locked. This changes your Windows wallpaper setting, but DriftWall remembers the one you had first." />
+            <Button Content="Put back my old Windows wallpaper" Click="RestoreWallpaper_Click" HorizontalAlignment="Left"
+                    ToolTip="Puts back the picture you had before DriftWall first left a still frame. (A Windows slideshow or Spotlight has to be turned on again in Windows Settings.)" />
+            <TextBlock x:Name="RestoreText" Style="{StaticResource Hint}" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>

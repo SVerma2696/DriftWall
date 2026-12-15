@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -19,19 +20,33 @@ internal static class GifComposer
     /// <summary>The most memory all frames together may use. Bigger GIFs get shrunk to fit.</summary>
     public const long DefaultMemoryBudget = 512L * 1024 * 1024;
 
+    /// <summary>
+    /// The biggest GIF we agree to open: 50 million dots (for example 8192 × 6144).
+    /// Even one picture that size needs 200 MB, so anything bigger is refused before we set any memory aside.
+    /// </summary>
+    public const long MaxDots = 50_000_000;
+
     /// <param name="maxWidth">Never make pictures wider than this (your screen).</param>
     /// <param name="maxHeight">Never make pictures taller than this.</param>
     /// <param name="memoryBudget">Shrink the pictures until all of them fit in this many bytes.</param>
-    public static IEnumerable<GifFrame> Compose(BitmapDecoder decoder, int maxWidth, int maxHeight, long memoryBudget = DefaultMemoryBudget)
+    /// <param name="cancel">Stops early when nobody needs this GIF any more (for example, you picked another wallpaper).</param>
+    public static IEnumerable<GifFrame> Compose(BitmapDecoder decoder, int maxWidth, int maxHeight, long memoryBudget = DefaultMemoryBudget,
+        CancellationToken cancel = default)
     {
         var first = decoder.Frames[0];
         int width = ReadInt(decoder.Metadata as BitmapMetadata, "/logscrdesc/Width", 0);
         int height = ReadInt(decoder.Metadata as BitmapMetadata, "/logscrdesc/Height", 0);
         if (width <= 0 || height <= 0) { width = first.PixelWidth; height = first.PixelHeight; }
 
+        // Check the size first, before making any big memory buffers.
+        if ((long)width * height > MaxDots)
+            throw new InvalidDataException($"This GIF is {width} × {height}, which is too big to play. " +
+                                           "Use \"Optimize for my PC\" to turn it into a video first.");
+
         int stride = width * 4; // 4 bytes for each dot: blue, green, red, see-through
         var canvas = new byte[stride * height];
         byte[]? saved = null;
+        WriteableBitmap? fullSize = null; // one full-size working picture, reused for every frame when we shrink
         int previousDisposal = 0;
         Int32Rect previousRect = Int32Rect.Empty;
 
@@ -44,6 +59,7 @@ internal static class GifComposer
 
         foreach (var frame in decoder.Frames)
         {
+            cancel.ThrowIfCancellationRequested();
             // First, clean up after the last piece, the way it asked.
             if (previousDisposal == 2) ClearRect(canvas, width, height, previousRect);            // 2 = wipe it
             else if (previousDisposal == 3 && saved is not null) Buffer.BlockCopy(saved, 0, canvas, 0, canvas.Length); // 3 = put back the old picture
@@ -54,7 +70,12 @@ internal static class GifComposer
             int disposal = ReadInt(metadata, "/grctlext/Disposal", 0);
             int delayHundredths = ReadInt(metadata, "/grctlext/Delay", 10);
 
-            if (disposal == 3) saved = (byte[])canvas.Clone(); // remember the picture so we can put it back later
+            if (disposal == 3)
+            {
+                // Remember the picture so we can put it back later. (One spare buffer, reused, not a new one each time.)
+                saved ??= new byte[canvas.Length];
+                Buffer.BlockCopy(canvas, 0, saved, 0, canvas.Length);
+            }
 
             // Turn the piece into plain colored dots and paint it on top.
             var bgra = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
@@ -63,12 +84,16 @@ internal static class GifComposer
             bgra.CopyPixels(pixels, fw * 4, 0);
             DrawOver(canvas, width, height, pixels, fw, fh, left, top);
 
-            BitmapSource image = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, canvas, stride);
+            BitmapSource image;
             if (scale < 1.0)
             {
-                // Make a small copy, so the big one can be thrown away.
-                image = new WriteableBitmap(new TransformedBitmap(image, new ScaleTransform(scale, scale)));
+                // Copy the dots into the one reused full-size picture, then keep only a small copy of it.
+                // (Before, every frame made a brand-new full-size picture first, which used lots of memory for a moment.)
+                fullSize ??= new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgra32, null);
+                fullSize.WritePixels(new Int32Rect(0, 0, width, height), canvas, stride, 0);
+                image = new WriteableBitmap(new TransformedBitmap(fullSize, new ScaleTransform(scale, scale)));
             }
+            else image = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, canvas, stride);
             image.Freeze(); // frozen pictures can be shared between threads
 
             // Web browsers show a delay of 0 or 1 as 100 ms. The fastest they go is 20 ms (50 pictures a second).
@@ -131,32 +156,47 @@ internal static class GifCache
     private sealed class Shared
     {
         public required Task<List<GifFrame>> Frames;
+        public required CancellationTokenSource Stop; // tells the loader to give up when nobody needs it
         public int Users;
     }
 
     private static readonly Dictionary<string, Shared> Entries = new(StringComparer.OrdinalIgnoreCase);
 
-    public static string KeyFor(string path, int width, int height) => $"{path}|{width}x{height}";
+    /// <summary>
+    /// The name a set of GIF pictures is shared under. It includes the file's size and when it was last changed,
+    /// so if you edit the GIF, DriftWall makes fresh pictures instead of reusing the old ones.
+    /// </summary>
+    public static string KeyFor(string path, int width, int height, long memoryBudget)
+    {
+        var file = new FileInfo(path);
+        string version = file.Exists ? $"{file.Length}@{file.LastWriteTimeUtc.Ticks}" : "missing";
+        return $"{path}|{version}|{width}x{height}|{memoryBudget}";
+    }
 
     /// <summary>Gets the pictures for this GIF, making them with <paramref name="load"/> only if no one has yet.</summary>
-    public static Task<List<GifFrame>> Acquire(string key, Func<Task<List<GifFrame>>> load)
+    public static Task<List<GifFrame>> Acquire(string key, Func<CancellationToken, Task<List<GifFrame>>> load)
     {
         if (!Entries.TryGetValue(key, out var shared))
         {
-            shared = new Shared { Frames = load() };
+            var stop = new CancellationTokenSource();
+            shared = new Shared { Frames = load(stop.Token), Stop = stop };
             Entries[key] = shared;
             var mine = shared;
-            // If making them failed, forget it, so the next try starts fresh.
+            // If making them failed (or was stopped), forget it, so the next try starts fresh.
             mine.Frames.ContinueWith(_ => { if (Entries.TryGetValue(key, out var now) && now == mine) Entries.Remove(key); },
-                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.FromCurrentSynchronizationContext());
+                CancellationToken.None, TaskContinuationOptions.NotOnRanToCompletion, TaskScheduler.FromCurrentSynchronizationContext());
         }
         shared.Users++;
         return shared.Frames;
     }
 
-    /// <summary>A window is done with this GIF.</summary>
+    /// <summary>A window is done with this GIF. When no window needs it, its pictures are let go (and loading stops).</summary>
     public static void Release(string key)
     {
-        if (Entries.TryGetValue(key, out var shared) && --shared.Users <= 0) Entries.Remove(key);
+        if (Entries.TryGetValue(key, out var shared) && --shared.Users <= 0)
+        {
+            shared.Stop.Cancel();
+            Entries.Remove(key);
+        }
     }
 }

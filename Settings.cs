@@ -40,7 +40,16 @@ public sealed class LibraryEntry
     public string? OptimizedPath { get; set; } // a smaller copy made for your screen
     public string? LitePath { get; set; }      // an even smaller copy for battery time
     public long? FileSize { get; set; }        // how big the file was, so we can spot it again if it moves
+    public string? Fingerprint { get; set; }   // a short code made from the file's start and end, to be sure a moved file is really this one
     public DateTime? MissingSince { get; set; } // when we first noticed the file was gone (empty while it is there)
+}
+
+/// <summary>Your normal Windows wallpaper, as it was before DriftWall first changed it.</summary>
+public sealed class SavedWallpaper
+{
+    public string Path { get; set; } = "";   // the picture file ("" means a plain color)
+    public string? Style { get; set; }       // how it fits: Windows' "WallpaperStyle" setting
+    public string? Tile { get; set; }        // Windows' "TileWallpaper" setting
 }
 
 public sealed class AppSettings
@@ -71,6 +80,11 @@ public sealed class AppSettings
     public bool UnloadWhenLockedOrScreenOff { get; set; } = true;
     public bool RespectReduceMotion { get; set; } = true;
     public bool SetStaticWallpaperWhenStopped { get; set; } = false;
+    // Your Windows wallpaper from before DriftWall left a still picture, so it can be put back. Empty until then.
+    public SavedWallpaper? OriginalWallpaper { get; set; }
+
+    // The most memory all GIF wallpapers together may use for their pictures, in MB. Bigger GIFs get shrunk.
+    public int GifMemoryLimitMb { get; set; } = 512;
 
     // Changing wallpapers by itself.
     public int ShuffleMinutes { get; set; } = 0; // 0 means "don't shuffle"
@@ -117,27 +131,48 @@ public static class SettingsStore
         Converters = { new JsonStringEnumConverter() },
     };
 
-    public static AppSettings Load()
+    /// <summary>
+    /// If loading had a problem (and what DriftWall did about it), this says so in plain words. Otherwise null.
+    /// The main window shows it once.
+    /// </summary>
+    public static string? LastLoadNote { get; private set; }
+
+    public static AppSettings Load() => LoadFrom(SettingsPath);
+
+    /// <summary>
+    /// Reads the settings from <paramref name="path"/>. If that file is broken, it is kept as ".broken"
+    /// and the backup (".bak", the version saved before it) is used instead. If both are broken, we start fresh.
+    /// </summary>
+    public static AppSettings LoadFrom(string path)
     {
+        LastLoadNote = null;
+        var backup = path + ".bak";
         AppSettings settings;
-        try
+        if (TryRead(path, out var main)) settings = main ?? new();
+        else
         {
-            settings = File.Exists(SettingsPath)
-                ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), Json) ?? new()
-                : new();
-        }
-        catch
-        {
-            // The file is broken. Keep a copy so nothing is lost, and start fresh.
-            try { File.Copy(SettingsPath, SettingsPath + ".broken", overwrite: true); } catch { }
-            settings = new();
+            // The file is broken. Keep a copy so nothing is lost.
+            try { File.Copy(path, path + ".broken", overwrite: true); } catch { }
+            if (TryRead(backup, out var fromBackup) && fromBackup is not null)
+            {
+                settings = fromBackup;
+                LastLoadNote = "Your settings file was damaged, so DriftWall used the backup from " +
+                               $"{File.GetLastWriteTime(backup):d MMM yyyy, HH:mm}. The damaged file was kept as settings.json.broken.";
+            }
+            else
+            {
+                settings = new();
+                LastLoadNote = "Your settings file was damaged and there was no good backup, so DriftWall started fresh. " +
+                               "The damaged file was kept as settings.json.broken.";
+            }
+            Log.Info(LastLoadNote);
         }
 
         // Move the old list of paths into the new library.
         if (settings.LegacyLibraryPaths is { Count: > 0 } old)
         {
-            foreach (var path in old)
-                if (settings.Find(path) is null) settings.Library.Add(new LibraryEntry { Path = path });
+            foreach (var oldPath in old)
+                if (settings.Find(oldPath) is null) settings.Library.Add(new LibraryEntry { Path = oldPath });
         }
         settings.LegacyLibraryPaths = null;
         settings.ScreenPaths = new Dictionary<string, string>(settings.ScreenPaths, StringComparer.OrdinalIgnoreCase);
@@ -145,16 +180,45 @@ public static class SettingsStore
     }
 
     /// <summary>
-    /// Saves safely: we write to a new file first and then swap it in.
-    /// If the computer crashes halfway, the old file is still fine.
+    /// Reads one settings file. True if it is fine (or simply not there yet, then <paramref name="settings"/> is null).
+    /// False if it is there but broken.
     /// </summary>
+    private static bool TryRead(string path, out AppSettings? settings)
+    {
+        settings = null;
+        if (!File.Exists(path)) return true;
+        try
+        {
+            settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), Json);
+            return settings is not null;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Reading " + Path.GetFileName(path), ex);
+            return false;
+        }
+    }
+
     public static void Save(AppSettings settings)
     {
         if (ReadOnly) return;
-        Directory.CreateDirectory(DataFolder);
-        var temp = SettingsPath + ".tmp";
+        SaveTo(settings, SettingsPath);
+    }
+
+    /// <summary>
+    /// Saves safely: we write to a new file first and then swap it in.
+    /// If the computer crashes halfway, the old file is still fine.
+    /// The version we replace is kept as ".bak", a backup that Load uses if the main file ever breaks.
+    /// </summary>
+    public static void SaveTo(AppSettings settings, string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temp = path + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(settings, Json));
-        if (File.Exists(SettingsPath)) File.Replace(temp, SettingsPath, null);
-        else File.Move(temp, SettingsPath);
+        if (!File.Exists(path)) { File.Move(temp, path); return; }
+
+        // Only keep the old file as the backup if it is a good one. A broken file would make a useless backup.
+        if (TryRead(path, out var current) && current is not null) File.Replace(temp, path, path + ".bak");
+        else File.Replace(temp, path, null);
     }
 }

@@ -77,13 +77,27 @@ public static class MediaTools
         string fps = FpsText(Math.Min(30, info.Fps ?? 30));
         string liteFps = FpsText(Math.Min(15, info.Fps ?? 15));
 
-        await RunAsync($"-y -i \"{input}\" -an -vf \"scale={width}:{height}:flags=lanczos,fps={fps}\" " +
-                       "-c:v libx264 -preset slow -crf 22 -pix_fmt yuv420p -movflags +faststart " + $"\"{full}\"",
-            info.Duration, Part(progress, 0, 0.75), cancel);
-        await RunAsync($"-y -i \"{input}\" -an -vf \"scale={liteWidth}:{liteHeight}:flags=bicubic,fps={liteFps}\" " +
-                       "-c:v libx264 -preset medium -crf 27 -pix_fmt yuv420p -movflags +faststart " + $"\"{lite}\"",
-            info.Duration, Part(progress, 0.75, 1), cancel);
-        return (full, lite);
+        // Both copies are first made as temporary files. Only when BOTH worked and look right do they
+        // take their real names. If anything fails or you press Cancel, the temporary files are thrown away
+        // and the copies you already had stay exactly as they were.
+        string fullTemp = TempNameFor(full), liteTemp = TempNameFor(lite);
+        try
+        {
+            await RunAsync($"-y -i \"{input}\" -an -vf \"scale={width}:{height}:flags=lanczos,fps={fps}\" " +
+                           "-c:v libx264 -preset slow -crf 22 -pix_fmt yuv420p -movflags +faststart " + $"\"{fullTemp}\"",
+                info.Duration, Part(progress, 0, 0.75), cancel);
+            await RunAsync($"-y -i \"{input}\" -an -vf \"scale={liteWidth}:{liteHeight}:flags=bicubic,fps={liteFps}\" " +
+                           "-c:v libx264 -preset medium -crf 27 -pix_fmt yuv420p -movflags +faststart " + $"\"{liteTemp}\"",
+                info.Duration, Part(progress, 0.75, 1), cancel);
+            await CheckOutputAsync(fullTemp, cancel);
+            await CheckOutputAsync(liteTemp, cancel);
+            return (MoveIntoPlace(fullTemp, full), MoveIntoPlace(liteTemp, lite));
+        }
+        finally
+        {
+            DeleteQuietly(fullTemp);
+            DeleteQuietly(liteTemp);
+        }
     }
 
     /// <summary>
@@ -125,10 +139,65 @@ public static class MediaTools
                      "[a][r]concat=n=2:v=1:a=0[out]";
             outputLength = duration * 2;
         }
-        await RunAsync($"-y -i \"{input}\" -filter_complex \"{filter}\" -map \"[out]\" -an " +
-                       "-c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -movflags +faststart " + $"\"{output}\"",
-            outputLength, progress, cancel);
-        return output;
+        var temp = TempNameFor(output); // see OptimizeAsync: make it under a temporary name, check it, then rename
+        try
+        {
+            await RunAsync($"-y -i \"{input}\" -filter_complex \"{filter}\" -map \"[out]\" -an " +
+                           "-c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -movflags +faststart " + $"\"{temp}\"",
+                outputLength, progress, cancel);
+            await CheckOutputAsync(temp, cancel);
+            return MoveIntoPlace(temp, output);
+        }
+        finally { DeleteQuietly(temp); }
+    }
+
+    // ---------------- Making files safely ----------------
+
+    /// <summary>A temporary name next to the real one, like "clip-optimized.partial-1a2b3c4d.mp4".</summary>
+    public static string TempNameFor(string finalPath) =>
+        Path.Combine(Path.GetDirectoryName(finalPath)!,
+            $"{Path.GetFileNameWithoutExtension(finalPath)}.partial-{Guid.NewGuid().ToString("N")[..8]}{Path.GetExtension(finalPath)}");
+
+    /// <summary>Checks a new file is a real, playable video: it is not empty, and FFmpeg finds a picture and a length in it.</summary>
+    private static async Task CheckOutputAsync(string file, CancellationToken cancel)
+    {
+        if (!File.Exists(file) || new FileInfo(file).Length == 0)
+            throw new InvalidOperationException("FFmpeg finished but made no file.");
+        var info = await ProbeAsync(file, cancel);
+        if (info.Duration is not > 0) throw new InvalidOperationException("FFmpeg made a file, but it has no length. It was not used.");
+    }
+
+    /// <summary>
+    /// Gives the finished temporary file its real name. If the old copy with that name is in use right now
+    /// (for example, it is playing), the new one gets a slightly different name instead, so nothing breaks.
+    /// </summary>
+    /// <returns>Where the finished file is.</returns>
+    public static string MoveIntoPlace(string tempFile, string finalPath)
+    {
+        try
+        {
+            File.Move(tempFile, finalPath, overwrite: true);
+            return finalPath;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            for (int n = 2; n < 100; n++)
+            {
+                var other = Path.Combine(Path.GetDirectoryName(finalPath)!,
+                    $"{Path.GetFileNameWithoutExtension(finalPath)}-{n}{Path.GetExtension(finalPath)}");
+                if (File.Exists(other)) continue;
+                File.Move(tempFile, other);
+                Log.Info($"{Path.GetFileName(finalPath)} was in use, so the new copy is called {Path.GetFileName(other)}.");
+                return other;
+            }
+            throw;
+        }
+    }
+
+    private static void DeleteQuietly(string file)
+    {
+        try { if (File.Exists(file)) File.Delete(file); }
+        catch (Exception ex) { Log.Error("Deleting a temporary file", ex); }
     }
 
     // ---------------- Helpers ----------------

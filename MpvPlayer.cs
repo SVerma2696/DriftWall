@@ -68,8 +68,9 @@ internal sealed class MpvPlayer : HwndHost
         _hwnd = CreateWindowEx(0, "static", "", WsChild | WsVisible | WsClipChildren, 0, 0, 1, 1, parent.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
 
         try { StartMpv(); }
-        catch
+        catch (Exception ex)
         {
+            Log.Error("Starting mpv", ex);
             // Tell the window a moment later (not right now, while WPF is busy building us).
             if (_mpv != IntPtr.Zero) { mpv_terminate_destroy(_mpv); _mpv = IntPtr.Zero; }
             Dispatcher.BeginInvoke(() => Failed?.Invoke());
@@ -103,25 +104,43 @@ internal sealed class MpvPlayer : HwndHost
         _eventThread.Start();
     }
 
+    // Who closes mpv at the end. mpv must never be closed while the event reader is still talking to it,
+    // or the app could crash. So: if the reader is done, we close mpv. If it is still busy, it closes mpv itself when it finishes.
+    private readonly object _lifetime = new();
+    private bool _readerDone;   // the event reader has stopped talking to mpv
+    private bool _closeWhenDone; // the reader should close mpv when it stops
+
     private void ReadEvents()
     {
         var mpv = _mpv;
-        while (!_stopping)
+        try
         {
-            // Waits until mpv has something to say (or until we wake it up to stop).
-            var eventPointer = mpv_wait_event(mpv, -1);
-            if (eventPointer == IntPtr.Zero) continue;
-            var e = Marshal.PtrToStructure<MpvEvent>(eventPointer);
-            if (e.EventId == MPV_EVENT_SHUTDOWN) return;
-            if (e.EventId == MPV_EVENT_END_FILE && e.Data != IntPtr.Zero)
+            while (!_stopping)
             {
-                var end = Marshal.PtrToStructure<MpvEndFile>(e.Data);
-                if (end.Reason == MPV_END_FILE_REASON_ERROR)
+                // Waits until mpv has something to say (or until we wake it up to stop).
+                var eventPointer = mpv_wait_event(mpv, -1);
+                if (eventPointer == IntPtr.Zero) continue;
+                var e = Marshal.PtrToStructure<MpvEvent>(eventPointer);
+                if (e.EventId == MPV_EVENT_SHUTDOWN) return;
+                if (e.EventId == MPV_EVENT_END_FILE && e.Data != IntPtr.Zero)
                 {
-                    // The file could not play. Ask the window to use the Windows player instead.
-                    Dispatcher.BeginInvoke(() => { if (!_stopping) Failed?.Invoke(); });
-                    return;
+                    var end = Marshal.PtrToStructure<MpvEndFile>(e.Data);
+                    if (end.Reason == MPV_END_FILE_REASON_ERROR)
+                    {
+                        // The file could not play. Ask the window to use the Windows player instead.
+                        Log.Info("mpv could not play " + _path + ". Using the Windows player instead.");
+                        Dispatcher.BeginInvoke(() => { if (!_stopping) Failed?.Invoke(); });
+                        return;
+                    }
                 }
+            }
+        }
+        finally
+        {
+            lock (_lifetime)
+            {
+                _readerDone = true;
+                if (_closeWhenDone) mpv_terminate_destroy(mpv); // the window already left; we were asked to close mpv
             }
         }
     }
@@ -130,11 +149,20 @@ internal sealed class MpvPlayer : HwndHost
     {
         if (_mpv != IntPtr.Zero)
         {
-            // Stop the event reader first: wake it up, and wait for it to finish. Then close mpv.
+            // Stop the event reader first: wake it up, and wait a little for it to finish.
             _stopping = true;
             mpv_wakeup(_mpv);
             _eventThread?.Join(TimeSpan.FromSeconds(2));
-            mpv_terminate_destroy(_mpv);
+            lock (_lifetime)
+            {
+                if (_eventThread is null || _readerDone) mpv_terminate_destroy(_mpv); // safe: nobody else is using it
+                else
+                {
+                    // Still busy after 2 seconds. Don't pull mpv away from under it: let it close mpv when it's done.
+                    _closeWhenDone = true;
+                    Log.Info("mpv's event reader was slow to stop; it will close mpv by itself.");
+                }
+            }
             _mpv = IntPtr.Zero;
         }
         DestroyWindow(hwnd.Handle);

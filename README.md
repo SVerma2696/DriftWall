@@ -1,5 +1,7 @@
 # DriftWall
 
+[![Build and test](https://github.com/SVerma2696/DriftWall/actions/workflows/ci.yml/badge.svg)](https://github.com/SVerma2696/DriftWall/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 DriftWall is a small, free, open-source Windows app that plays a GIF or video as your desktop wallpaper, behind your desktop icons. It is an independent project and is not affiliated with Wallpaper Engine.
 
 There is no store or marketplace. You bring your own clips. See [Where to find wallpapers](#where-to-find-wallpapers) and [Tools to make your own](#tools-to-make-your-own) below.
@@ -19,7 +21,7 @@ then delete this comment and the two lines below it will show up.
 - Fit modes: Fill, Fit, Stretch, Center.
 - Optional smooth loops (off by default, because it runs two players at once): the players take turns, so there is no hiccup when a video jumps back to the start. Fixing the loop in the file itself with **Fix the loop** uses less memory.
 - Optional [mpv](#optional-mpv-video-player) player for perfect loops, more formats, and light GIF playback.
-- Correct playback of "optimized" GIFs (the kind that only store the part of each frame that changed), at full speed (up to 50 frames a second). Big GIFs are shrunk to stay under 512 MB of memory.
+- Correct playback of "optimized" GIFs (the kind that only store the part of each frame that changed), at full speed (up to 50 frames a second). Big GIFs are shrunk to fit a memory limit you pick on the **Playback** tab (512 MB by default, shared by all screens).
 
 **Resting (saves power)**
 - Rests when a window is maximized or an app or game is full-screen, per screen.
@@ -97,6 +99,12 @@ Because the .exe isn't signed, Windows SmartScreen may warn you the first time y
 Closing the window keeps the wallpaper playing in the tray. Right-click the tray icon (or press **Exit**) to quit completely. **Stop wallpaper** brings back your normal desktop.
 
 DriftWall does not copy your clips. It remembers where they are, so keep the files in place. Copies it makes (optimized clips, loops, imported packs) are kept in `%LOCALAPPDATA%\DriftWall`.
+
+If something goes wrong, DriftWall writes what happened to `driftwall.log` in that same folder. Attach it when you report a bug. It never leaves your PC on its own.
+
+DriftWall keeps a backup of its settings (`settings.json.bak`). If the settings file gets damaged, it loads the backup and tells you.
+
+When DriftWall shows a still picture instead of a moving one (for example on battery), it remembers your old Windows wallpaper first. **Put back my old Windows wallpaper** on the **Power & pausing** tab brings it back.
 
 ### Portable mode
 
@@ -185,7 +193,11 @@ ffmpeg -i input.gif -an -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -cr
 
 ## Releases
 
+`.github/workflows/ci.yml` builds DriftWall and runs the tests every time you push to `main` or open a pull request.
+
 `.github/workflows/release.yml` builds DriftWall on GitHub. When you push a tag that starts with `v` (like `v1.1.0`), it builds the .exe files and attaches them to a GitHub Release. You can also run it by hand from the **Actions** tab.
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## Known limitations
 
